@@ -1,0 +1,8 @@
+# 上位机运行依赖（Jetson，Ubuntu 22.04 + Python 3.10）
+# Jetson 上 opencv 建议用系统自带的 python3-opencv，不要用 pip 再装一份
+opencv-python
+numpy
+Pillow
+# 主程序连 STM32 的 USB 串口
+pyserial
+# 雷达部分还要 rclpy 和 sensor_msgs，它们来自 ROS 2 Humble（apt 安装 ros-humble-*），不能用 pip 装

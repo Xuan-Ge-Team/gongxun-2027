@@ -1,0 +1,4 @@
+# 仓库里统一存 LF；Windows 检出时按各人 core.autocrlf 设置处理
+* text=auto
+# 给 Jetson 用的脚本必须保持 LF，否则 bash 会报错
+*.sh text eol=lf

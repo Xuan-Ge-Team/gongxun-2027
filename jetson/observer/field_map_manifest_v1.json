@@ -1,0 +1,213 @@
+{
+ "content_sha256": "e68c9e82aa145408dc5a66ede180e85037988f1a5c74d6d5734f7351b896c0e8",
+ "conversions": {
+  "nw_mm_to_sw_m": "x_m = x_mm/1000 ; y_m = 2.4 - y_mm/1000",
+  "screen_y_from_north_mm": "y_screen_mm = (2.4 - y_m) * 1000",
+  "yaw": "右手，逆时针为正，单位 rad；wrap 到 (-pi, pi]"
+ },
+ "corridor": {
+  "horizontal_y_sw_m": [
+   1.0,
+   1.4
+  ],
+  "vertical_x_sw_m": [
+   1.0,
+   1.4
+  ],
+  "width_m": 0.4
+ },
+ "field": {
+  "height_m": 2.4,
+  "width_m": 2.4
+ },
+ "frame": {
+  "id": "map",
+  "origin": "SW",
+  "unit": "m",
+  "x": "east",
+  "y": "north",
+  "yaw": "ccw"
+ },
+ "islands_forbidden": [
+  {
+   "name": "NW",
+   "rect_sw_m": [
+    0.55,
+    1.4,
+    1.0,
+    1.8499999999999999
+   ]
+  },
+  {
+   "name": "NE",
+   "rect_sw_m": [
+    1.4,
+    1.4,
+    1.85,
+    1.8499999999999999
+   ]
+  },
+  {
+   "name": "SW",
+   "rect_sw_m": [
+    0.55,
+    0.5499999999999998,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "name": "SE",
+   "rect_sw_m": [
+    1.4,
+    0.5499999999999998,
+    1.85,
+    1.0
+   ]
+  }
+ ],
+ "manifest_version": 1,
+ "map_version": "official-2027-preliminary-v1",
+ "nominal": true,
+ "notes": [
+  "名义底图：官方规格给定或由规格严格推得；现场=测试场。",
+  "现场摆放偏差由 L3 标定层吸收，精密动作不得只信本图的 L1 常量。",
+  "随机层不画成已知固定实体（见 random_layer / unknown_fields）。"
+ ],
+ "old_frame": {
+  "from_map": "x_mm = x_m*1000 ; y_mm = (2.4 - y_m)*1000",
+  "id": "old_map",
+  "origin": "NW",
+  "to_map": "x_m = x_mm/1000 ; y_m = 2.4 - y_mm/1000",
+  "unit": "mm",
+  "x": "east",
+  "y": "south"
+ },
+ "pinches": [
+  {
+   "name": "vcorridor_north",
+   "rect_sw_m": [
+    1.0,
+    1.4,
+    1.4,
+    1.8499999999999999
+   ]
+  },
+  {
+   "name": "vcorridor_south",
+   "rect_sw_m": [
+    1.0,
+    0.5499999999999998,
+    1.4,
+    1.0
+   ]
+  },
+  {
+   "name": "hcorridor_west",
+   "rect_sw_m": [
+    0.55,
+    1.0,
+    1.0,
+    1.4
+   ]
+  },
+  {
+   "name": "hcorridor_east",
+   "rect_sw_m": [
+    1.4,
+    1.0,
+    1.85,
+    1.4
+   ]
+  }
+ ],
+ "random_layer": {
+  "note": "每轮抽签/随机；运行时由感知填入，禁止在图里画成固定实体。",
+  "obstacle_count": null,
+  "obstacle_positions": null,
+  "obstacle_radius_m": 0.025,
+  "qr_board_y_m": [
+   1.0999999999999999,
+   1.2999999999999998
+  ],
+  "raw_turn_center_x_m": [
+   1.1,
+   1.3
+  ],
+  "raw_turn_center_y_m": [
+   2.315,
+   2.3249999999999997
+  ],
+  "raw_turn_radius_m": 0.15
+ },
+ "rough_zone": {
+  "rect_sw_m": [
+   0.91,
+   0.0,
+   1.49,
+   0.1499999999999999
+  ]
+ },
+ "sources": [
+  {
+   "available_in_repo": true,
+   "note": "名义规则几何唯一机器源；本 manifest 的全部尺寸由它换算得到。",
+   "path": "code/Vision_test/field_map.py",
+   "role": "machine_geometry",
+   "sha256": "2a5d904be9f4f590ecac8185b30410d33a135f8fbafe5c61947789c85f73ae2b"
+  },
+  {
+   "available_in_repo": false,
+   "available_on_clone": false,
+   "note": "2027 第十届初赛场地条款原件；第3页图1给 2400 方场/400 十字/450 黄岛/φ50×100 黑柱，第4页表2给 300 启停区/580×150 作业条/φ300 转盘。**仓库外文件**：跨机器交接须自带或登记缺失；程序运行时不得读取本路径。",
+   "pages": [
+    3,
+    4
+   ],
+   "path": "E:\\工创备赛\\工创赛智能+赛题.pdf",
+   "role": "official_rules",
+   "sha256": "1ac7fa340193591874e3ec84f9427567864c16ab39fb500db814a4d2cfc000e4"
+  },
+  {
+   "available_in_repo": false,
+   "available_on_clone": false,
+   "note": "官方解析（本轮未取 sha256，登记为未知，不得当已核）。",
+   "path": "E:\\工创备赛\\工创智能+赛题官方解析.pdf",
+   "role": "official_rules_annotated",
+   "sha256": null
+  }
+ ],
+ "staging_zone": {
+  "rect_sw_m": [
+   0.0,
+   0.9099999999999999,
+   0.15,
+   1.4899999999999998
+  ]
+ },
+ "start_zones": [
+  {
+   "name": "start1_NE_corner",
+   "rect_sw_m": [
+    2.1,
+    2.1,
+    2.4,
+    2.4
+   ]
+  },
+  {
+   "name": "start2_SE_corner",
+   "rect_sw_m": [
+    2.1,
+    0.0,
+    2.4,
+    0.2999999999999998
+   ]
+  }
+ ],
+ "unknown_fields": [
+  "ring_centers（环中心未明确量测，记未知）",
+  "obstacle_count / obstacle_positions（现场抽签）",
+  "turntable_stop_angle_deg（转盘停角，现场为准）"
+ ]
+}
