@@ -1,0 +1,3 @@
+firmware/build/
+tests/*.exe
+__pycache__/
