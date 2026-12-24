@@ -318,14 +318,13 @@ static void cmd_exec(const char *cmd)
                 Dbg_Printf("NAK sq=H (88..263p or busy)\r\n");
             }
         } else if (cmd[3] == 'x') {
-            /* 回转外伸工作位设置（使用实际到位值）。 */
+            /* 回转外伸工作位设置（空闲时使用实际到位值，确认后跨件保留到断电）。 */
             char *end = NULL;
             long v = strtol(cmd + 4, &end, 10);
-            if (end != cmd + 4 && *end == '\0' && v >= 0 && v <= 4900) {
-                Arm_BenchSeqSetRotTele((int32_t)v);
+            if (end != cmd + 4 && *end == '\0' && Arm_BenchSeqSetRotTele((int32_t)v)) {
                 Dbg_Printf("[SEQ] rot tele confirmed=%ldp\r\n", v);
             } else {
-                Dbg_Printf("NAK sq=x (pulse 0..4900)\r\n");
+                Dbg_Printf("NAK sq=x (pulse 0..3700, arm idle)\r\n");
             }
         } else if (cmd[3] == 'T') {
             /* sq=T<pulse>：回转前归顶目标覆盖。默认=顶2400；

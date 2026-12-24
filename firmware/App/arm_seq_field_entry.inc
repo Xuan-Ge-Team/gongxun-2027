@@ -466,14 +466,14 @@ bool Arm_BenchSeqStartTtBatch(const uint8_t *colors, uint8_t n)
     return true;
 }
 
-/* 现场确认回转外伸工作位（`sq=x<pulse>`）。只改本台架序列用的常量，
- * 不写生产标定表；确认后每个回转相位都伸到这个位置再转。 */
-void Arm_BenchSeqSetRotTele(int32_t pulse)
+/* 现场确认回转外伸工作位（`sq=x<pulse>`）。空闲时改本台架序列用的常量并置已确认，
+ * 不写生产标定表；确认后每次回转前都伸到这个位置再转，直到断电。 */
+bool Arm_BenchSeqSetRotTele(int32_t pulse)
 {
-    if (pulse < 0) { pulse = 0; }
-    if (pulse > ARM_SEQ_TELE_MAX) { pulse = ARM_SEQ_TELE_MAX; }
+    if (pulse < 0 || pulse > ARM_SEQ_TELE_MAX || Arm_BenchSeqBusy()) { return false; }
     s_seq_rot_tele = pulse;
     s_seq_rot_tele_confirmed = 1u;
+    return true;
 }
 
 /* 标定直接复用底盘运动内核，不依赖未测的视觉增益，不启动抓放序列。 */

@@ -198,7 +198,9 @@ static void arm_seq_tick(void)
                     arm_seq_lift_stopped() &&
                     arm_seq_tele_reached(s_seq.tele, ARM_SEQ_TELE_TOL_P) &&  /* B腿=回缩目标，A链=rot_tele（入口已设同值） */
                     arm_seq_tele_stopped()) {
-                    if (!s_seq_rot_tele_confirmed && s_seq.phase == ARM_SEQ_PRE_SWING) {
+                    if (!s_seq_rot_tele_confirmed && !s_seq_rot_tele_warned &&
+                        s_seq.tele == s_seq_rot_tele) {
+                        s_seq_rot_tele_warned = 1u;
                         Dbg_Printf("[SEQ] WARN rot tele=%ldp NOT field-confirmed (sq=x<pulse>)\r\n",
                                    (long)s_seq_rot_tele);
                     }

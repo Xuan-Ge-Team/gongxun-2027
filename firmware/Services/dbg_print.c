@@ -229,11 +229,18 @@ void Dbg_Printf(const char *fmt, ...)
        任何打印浮点行的任务栈空间需 >= 1.5 KB。
        格式化在取锁之前完成，各任务使用独立栈缓冲互不覆盖；若改为 static 须把格式化移入锁内。 */
     char buf[DBG_LINE_MAX];
+    int n = 0;
+#if GC1_DBG_TIMESTAMP
+    /* 记录的是日志产生时刻（入队前），不受后面串口排队延迟影响。 */
+    n = snprintf(buf, sizeof(buf), "[%lu] ", (unsigned long)HAL_GetTick());
+    if (n <= 0 || n >= (int)sizeof(buf)) { return; }
+#endif
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    const int body = vsnprintf(buf + n, sizeof(buf) - (size_t)n, fmt, ap);
     va_end(ap);
-    if (n <= 0) { return; }
+    if (body <= 0) { return; }
+    n += body;
     if (n < (int)sizeof(buf)) {
         while (n > 0 && (buf[n - 1] == '\r' || buf[n - 1] == '\n')) { --n; }
     }

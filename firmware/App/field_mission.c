@@ -298,7 +298,8 @@ static void inject_tt_calibration(void)
     Arm_BenchSeqSetSwingSpeed(s_fm.swing_speed_dps);   /* fm=sw */
     (void)Arm_FieldSetLiftSpeed(s_fm.lift_speed_rpm);  /* fm=lspd */
     Arm_FieldSetTtQuick(s_fm.tt_quick != 0u);          /* fm=ttq */
-    Arm_BenchSeqSetRotTele(FIELD_TT_ROT_TELE_P);
+    /* 回转外伸位由 arm 模块静态初值取 FIELD_TT_ROT_TELE_P；这里不重注，
+     * 否则现场 sq=x 确认的值会在下一件启动时被默认 3600p 覆盖。 */
     (void)Arm_BenchSeqSetHomeTele(FIELD_TT_HOME_TELE_P);
     Arm_BenchSeqTrimTheta(s_fm.slot_trim_set ? s_fm.slot_trim_cdeg : FIELD_ARM_SLOT_TRIM_CDEG);
     Arm_BenchSeqTrimWorkTheta(work_trim_total_cdeg());
@@ -395,6 +396,12 @@ static bool tick_item_recover(uint32_t now_ms)
 
 static void fm_advance(uint32_t now_ms)
 {
+#if GC1_DBG_TIMESTAMP
+    if (s_fm.step_idx < FIELD_SCRIPT_LEN) {
+        Dbg_Printf("[FM] step %u %s done %lums\r\n", (unsigned)s_fm.step_idx,
+                   s_script[s_fm.step_idx].name, (unsigned long)(now_ms - s_fm.step_t0_ms));
+    }
+#endif
     const FieldStepKind_t prev_kind = s_script[s_fm.step_idx].kind;
     s_fm.step_idx++;
     /* 1 批模式：第 1 批暂存放完后直接跳到回库 */

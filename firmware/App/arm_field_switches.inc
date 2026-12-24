@@ -15,8 +15,10 @@ static int32_t s_seq_return_offset_th = -200; /* 仅回槽放料修正：往车�
 /* 只调回车放料半径；默认88不变，sq=H仅在空闲时修改，取料视觉及内侧0边界保持。 */
 static int32_t s_seq_home_tele = ARM_SEQ_HOME_TELE;
 /* 回转前的外伸工作位 */
-static int32_t s_seq_rot_tele = ARM_SEQ_ROT_TELE_DEF;
-static uint8_t s_seq_rot_tele_confirmed = 1u;   /* 1=现场已确认（未确认时日志明确告警） */
+static int32_t s_seq_rot_tele = FIELD_TT_ROT_TELE_P;
+/* 1=现场已确认：编译期不再是占位默认值 3600p，或运行期用 sq=x 实测确认。 */
+static uint8_t s_seq_rot_tele_confirmed = (FIELD_TT_ROT_TELE_P != ARM_SEQ_ROT_TELE_DEF) ? 1u : 0u;
+static uint8_t s_seq_rot_tele_warned = 0u;      /* 未确认只告警一次，防每个回转相位刷屏 */
 static uint8_t s_seq_lift_tele_armed;      /* 槽壁保护：LIFT 相位升降升过离壁间隙后置 1 才放行外伸 */
 /* 回转准备升降高度（sq=T<pulse> 覆盖） */
 static int32_t s_seq_swing_lift = 21333;
