@@ -174,7 +174,7 @@ cmake -S . -B build/A_FIELD_LIGHT -G Ninja \
 cmake --build build/A_FIELD_LIGHT
 ```
 
-产物是 `build/A_FIELD_LIGHT/GC_1.bin`（2026-12-25 改进后 171128 字节）。
+产物是 `build/A_FIELD_LIGHT/GC_1.bin`（2026-12-25 改进后 171152 字节）。
 
 - `GC1_FIELD_LIGHT=ON` 必须和 `GC1_WITH_TOWER_ARM=ON` 一起给。
 - **本目录只保证这一种配置能编译。** `CMakeLists.txt` 里其它构建选项对应的源文件已经不在包里。
@@ -299,8 +299,8 @@ python3 color_detection.py --hsv-profile hsv_profile.json --device 0
 | 部件 | 大小 | SHA-256 |
 |---|---|---|
 | 原 11-29 基线固件 `GC_1.bin`（未改动源码重编） | 171116 字节 | `cae5777fec14c7ff3903c0021089b373444a8b2def10da104a94cc5e731ca230` |
-| 2026-12-25 改进默认固件 `build/A_FIELD_LIGHT/GC_1.bin` | 171128 字节 | `9152f5ba8b4bd5211d1b3a959b995a2386e38fe3c8b9b347232005feb64fa5b8` |
-| 阶段 0 测量固件 `build/A_FIELD_TIME/GC_1.bin`（`GC1_DBG_TIMESTAMP=ON`，禁用比赛） | 171320 字节 | `6768c0058d1f7e74c5b765fd531dd1425f956fa49bcc94a213c13a388085b58f` |
+| 2026-12-25 改进默认固件 `build/A_FIELD_LIGHT/GC_1.bin` | 171152 字节 | `9f047ba40de90b3590b4a680e1e0965f26d6b219b2c6e5188de76fdca3d36831` |
+| 阶段 0 测量固件 `build/A_FIELD_TIME/GC_1.bin`（`GC1_DBG_TIMESTAMP=ON`，禁用比赛） | 171344 字节 | `0b83f71b2776969714af28f798ef476173aa2124b7d954dfb81a103c76b78a59` |
 | `jetson/field_brain.py` | 76580 字节 | `3dd5bdbb90ee47c5`… |
 | `jetson/field_lidar_planner.py` | 68029 字节 | `fd141e1ef80330ed`… |
 | `jetson/field_ui.py` | 17236 字节 | `6a995edc2feef232`… |
@@ -308,7 +308,7 @@ python3 color_detection.py --hsv-profile hsv_profile.json --device 0
 
 车上实际部署的是 2026-11-29 的版本。原始目录在它的基础上只整理了源码的可读性，没有改任何运行代码：删掉 `arm.c` 里现场不编译的分支，并把它按功能拆成 17 个分块文件，`motion.c` 也拆成了 11 块；加入标定工具 `color_detection.py`。原始源码重新编译得到的 `.bin` 与车上逐字节相同；上位机脚本去掉注释后与车上版本相同，所以上表里上位机几个文件的大小和校验值与车上的不一样，功能没有差别。
 
-2026-12-25 在本目录做了两项改进（未改互锁顺序和默认运动参数，上位机未动）：回转外伸位默认值不再冒充“现场已确认”，且 `sq=x` 确认值跨取放件保留；增加只影响 USART6 日志的测量构建选项 `GC1_DBG_TIMESTAMP`（默认 OFF），用于采集 17 步节拍。默认固件的 SHA-256 因此与车上 11-29 基线不同，烧录前看清上表。测量固件只用于摸底，不可用于比赛。
+2026-12-25 在本目录做了三项改进（未改互锁顺序和默认运动参数，上位机未动）：回转外伸位默认值不再冒充“现场已确认”，且 `sq=x` 确认值跨取放件保留；增加只影响 USART6 日志的测量构建选项 `GC1_DBG_TIMESTAMP`（默认 OFF）；依据模型/机械文档在升降、横移最低下发口加入模型级行程护栏（升降 0..132000p、横移 -1200..3700p，非实物行程标定；回转角域仍无可靠依据未限幅；主机专用测试入口仅在 `GC1_HOST_SIM` 下编译）。默认固件的 SHA-256 因此与车上 11-29 基线不同，烧录前看清上表。测量固件只用于摸底，不可用于比赛。主机 SIL 与验证报告在 `../sim/` 和 `../电控完善报告.md`。
 
 ## 第三方组件与许可
 
