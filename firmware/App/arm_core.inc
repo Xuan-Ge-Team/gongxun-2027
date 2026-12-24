@@ -43,15 +43,13 @@
 #define ARM_SEND_RETRY_MAX  3u       /* 同一目标连续发送失败上限 ⇒ EStop */
 #define ARM_STOP_RETRY_MAX  3u       /* 同一轴停车命令连续下发失败上限（超限也不认"已停稳"） */
 
-/* ---- 软件行程限幅：#5/#6 脉冲与 θ 目标的软件限位。当前为占位值（半量程，等效不限幅），
- * 换机构后按机械实测回填；占位值同时充当 |INT32_MIN| 取负 UB 的护栏
- * （Arm_LimitI32 保证 |p| ≤ 2^30）。 ---- */
-#define ARM_LIFT_MIN_PULSE (-1073741824)  /* TODO_MEASURE：#5 升降回零后允许的负向极限脉冲 */
-#define ARM_LIFT_MAX_PULSE ( 1073741824)  /* TODO_MEASURE：#5 正向极限脉冲 */
-#define ARM_TELE_MIN_PULSE (-1073741824)  /* TODO_MEASURE：#6 伸缩负向极限脉冲 */
-#define ARM_TELE_MAX_PULSE ( 1073741824)  /* TODO_MEASURE：#6 正向极限脉冲 */
-#define ARM_THETA_MIN_DEG  (-1.0e9f)      /* TODO_MEASURE：θ 允许最小角（°，多圈累计） */
-#define ARM_THETA_MAX_DEG  ( 1.0e9f)      /* TODO_MEASURE：θ 允许最大角（°） */
+/* ---- 软件行程限幅：#5/#6 为模型/机械文档名义边界（非实物行程实测）；θ 无可靠角域，仍保持显式未限幅。 ---- */
+#define ARM_LIFT_MIN_PULSE (0)             /* 模型级边界（非实车标定）：顶位零点，不再向负向走 */
+#define ARM_LIFT_MAX_PULSE (132000)        /* 模型级边界：沿用现场最大工作上限，约247.5mm */
+#define ARM_TELE_MIN_PULSE (-1200)         /* 模型级边界：横移内缩负向窗口 */
+#define ARM_TELE_MAX_PULSE (3700)          /* 模型级边界：横移外伸窗口，35.09p/mm */
+#define ARM_THETA_MIN_DEG  (-1.0e9f)       /* TODO_MEASURE：回转角域无模型依据，保持显式未限幅 */
+#define ARM_THETA_MAX_DEG  ( 1.0e9f)       /* TODO_MEASURE：同上 */
 
 typedef enum { ST_HOMING = 0, ST_TRACK, ST_FAULT, ST_WAIT } ArmState_t;
 static ArmState_t s_state = ST_WAIT;
