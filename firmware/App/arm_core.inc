@@ -119,6 +119,7 @@ static inline bool armwork_busy(void) { return false; }
 static void arm03_reset(void);   /* Arm_Init 复位 03 会话/基准/请求身份（重新上电语义） */
 
 static void arm_seq_tick(void);  /* 取放相位机，定义在 arm_seq_tick.inc；Arm_Task 每拍调用 */
+void Arm_BenchSeqAbort(void);    /* 定义在 arm_seq_field_entry.inc（部分宏配置下 arm.h 不声明原型） */
 static bool arm_seq_place_sample_active(void);
 
 /* 每轴"绝对位置语义"是否已登记（POSITION_OK 的前提；默认无效 ⇒ 转运永不开） */
@@ -520,7 +521,9 @@ static void arm_fault(void)
 
 void Arm_Task(void)
 {
-    arm_seq_tick();   /* 取放相位机：同一 X42 owner 逐拍推进，无请求时立即返回 */
+    if (s_state != ST_FAULT) {
+        arm_seq_tick();   /* 取放相位机：同一 X42 owner 逐拍推进，FAULT 态不再推进任何序列动作 */
+    }
     arm03_poll();     /* 03 启动展开引擎状态机轮询 */
 
     switch (s_state) {
@@ -714,10 +717,19 @@ ArmStatus_t Arm_Gripper(uint16_t us) { (void)us; return ARM_FAULT; }
 
 void Arm_EStop(void)
 {
-    /* 急停与取消共用同一套停止/保持：撤目标 + #5/#6 停车 + θ 就地伺服保持 + 夹爪不动作。
-       θ=伺服到最近已知位置并保持——从未收到过反馈才退回失能。
-       已在取消/保持中 ⇒ 不覆盖既有作废原因（判读要看第一因），也不重复打总线。
-       生产无转运在途，转运取消的作废调用为逻辑空操作。 */
+    /* 急停：先中止取放相位机（θ 回转中由 Abort 发原地保持），再撤升降/伸缩目标并置停车闩锁，
+       由 arm_fault()→arm_hold_step() 每拍补发停车并等新鲜零转速确认；θ 有历史反馈才补发就地保持。 */
+    Arm_BenchSeqAbort();
+    s_stop_pending = 3u;
+    s_stop_sent = 0u;
+    s_stop_try[0] = 0u;
+    s_stop_try[1] = 0u;
+    s_hold_latched = true;
+    if (s_theta_fb_ever) {
+        s_theta_hold_pend = true;
+        s_theta_hold_try = 0u;
+        s_theta_hold_gaveup = false;
+    }
     s_state = ST_FAULT;
     s_action_phase = ARM_PHASE_FAULT_HOLD;
     Dbg_Printf("[ARM] ESTOP\r\n");

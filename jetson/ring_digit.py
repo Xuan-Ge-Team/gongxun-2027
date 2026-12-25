@@ -51,14 +51,15 @@ def recognize_digit(gray, cx, cy, radius):
     if area < 20:
         return 0, 0.0
     digit = ((lab[y:y + hh, x:x + ww] == k) * 255).astype(np.uint8)
-    norm = cv2.resize(digit, (32, 40), interpolation=cv2.INTER_NEAREST)
-    nb = (norm > 128).astype(np.uint8)
     best_d, best_s = 0, 0.0
-    for n, t in tpl.items():
-        union = np.logical_or(nb, t).sum()
-        s = float(np.logical_and(nb, t).sum()) / union if union else 0.0
-        if s > best_s:
-            best_s, best_d = s, n
+    for k_rot in range(4):
+        norm = cv2.resize(np.rot90(digit, k_rot), (32, 40), interpolation=cv2.INTER_NEAREST)
+        nb = (norm > 128).astype(np.uint8)
+        for n, t in tpl.items():
+            union = np.logical_or(nb, t).sum()
+            s = float(np.logical_and(nb, t).sum()) / union if union else 0.0
+            if s > best_s:
+                best_s, best_d = s, n
     if best_s < 0.5:
         return 0, best_s
     return best_d, best_s

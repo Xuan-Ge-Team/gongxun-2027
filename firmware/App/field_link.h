@@ -122,6 +122,7 @@ bool FieldLink_SendMcuStatus(const FieldMcuStatus_t *st);
 
 /* 查询并消费触屏 0x04 START（返回 true 时写入 side: 1=北, 2=南） */
 bool FieldLink_TakeStart(uint8_t *side_out);
+void FieldLink_ClearStart(void);   /* 清除挂起的发车请求，防止运行中残留0x04在复位后二次启动 */
 
 /* 读取最新 0x03 避障拐点 */
 bool FieldLink_GetWaypoints(FieldNavWaypoints_t *out);

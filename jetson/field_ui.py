@@ -31,7 +31,10 @@ SWIPE_PX = 110
 # 122pt 字号实测数字墨高 ≈94px（≥89px，约 13mm）。
 TASKCODE_MIN_H_PX = 89
 TASKCODE_SIZE_CAP = 122
-COUNTER_LABEL_SIZE = 88
+COUNTER_LABEL_SIZE = 112
+
+# 状态文件超时/读取失败时保留最后一次非空任务码与非零计数，只把在线/就绪状态置为离线
+_LAST_GOOD = {"task_code": "", "grasp": 0, "place": 0}
 
 _FONT_PATHS = (
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
@@ -88,13 +91,21 @@ def read_ui_state(path: str) -> dict:
         with open(path, "r", encoding="utf-8") as f:
             st = json.load(f)
         if time.time() - float(st.get("ts", 0.0)) <= 2.5:
+            tc = (st.get("task_code") or "").strip()
+            grasp = int(st.get("grasp", 0) or 0)
+            place = int(st.get("place", 0) or 0)
+            if tc or (grasp == 0 and place == 0):
+                _LAST_GOOD.update(task_code=tc, grasp=grasp, place=place)
+            else:
+                st["task_code"] = _LAST_GOOD["task_code"]
             return st
     except Exception:
         pass
     return {
         "mcu_online": False, "ready_for_start": False, "run_state": "OFFLINE",
-        "step_idx": 0, "vision_mode": "idle", "task_code": "",
-        "grasp": 0, "place": 0, "cam_ok": False, "lidar_hz": 0.0,
+        "step_idx": 0, "vision_mode": "idle", "task_code": _LAST_GOOD["task_code"],
+        "grasp": _LAST_GOOD["grasp"], "place": _LAST_GOOD["place"],
+        "cam_ok": False, "lidar_hz": 0.0,
         "lidar_status": "offline", "map_locked": False, "persist_obs": 0,
         "mem_pct": 0,
     }
@@ -223,7 +234,7 @@ def render_frame(st: dict, gesture: dict, toast: str, toast_color, now: float,
 
     d.rounded_rectangle([x0, y0, x1, y1], radius=12, fill=btn_bg, outline=(220, 230, 240), width=2)
     if ready:
-        label = "START（按住北 / 上滑南）"
+        label = "启动（长按北 / 上滑南）"
     elif st.get("mcu_online") and st.get("run_state") == "WAIT":
         label = "等待 IMU 就绪..."
     else:
@@ -242,6 +253,10 @@ def main() -> int:
     ap.add_argument("--windowed", action="store_true")
     ap.add_argument("--fps", type=float, default=5.0)
     args = ap.parse_args()
+
+    gh = taskcode_glyph_height_px()
+    if gh < TASKCODE_MIN_H_PX:
+        raise RuntimeError(f"任务码字形墨高不足: {gh}px < {TASKCODE_MIN_H_PX}px（字体回退或字号不合格，拒绝上场）")
 
     if os.name == "posix" and os.environ.get("DISPLAY"):
         try:

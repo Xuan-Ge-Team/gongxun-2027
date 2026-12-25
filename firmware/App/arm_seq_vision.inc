@@ -226,6 +226,10 @@ static void arm_seq_servo(uint8_t task, uint8_t profile, uint8_t target_class,
             arm_fl_fail_place("place_servo_cap");
             return;
         }
+        if ((uint32_t)(now - s_seq.t_phase_ms) >= FIELD_VISION_ALIGN_SOFT_MS + 2500u) {
+            arm_fl_fail_place("servo_hard_tmo");
+            return;
+        }
         /* 比赛软上限（6s）：取料/回退相待机构已停稳即按当前最准位推进 */
         if (arm_seq_theta_reached() &&
             arm_seq_lift_reached(s_seq.lift, ARM_SEQ_TOP_TOL_P) &&

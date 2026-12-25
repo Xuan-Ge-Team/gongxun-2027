@@ -53,10 +53,16 @@ STATIC_ISLANDS_MM: Tuple[Tuple[int, int, int, int], ...] = (
     (1400, 550, 1850, 1000),
 )
 
+# 非灰色车道的白色作业台面条（规则：离开启停区只能走灰色车道，硬禁行）
+STATIC_WORKTABLES_MM: Tuple[Tuple[int, int, int, int], ...] = (
+    (0, 910, 150, 1490),       # 暂存区白色台面条：车心 x>=300 可过
+    (910, 0, 1490, 150),       # 粗加工区白色台面条：车心 y>=300 可过
+)
+
 # 已知场地固定装置遮罩（转盘 + 扫码板 + 30mm 容差）：只显示在实时点云，不误判为可移动障碍物
 KNOWN_FIXTURES_MM: Tuple[Tuple[int, int, int, int], ...] = (
     (970, 2070, 1430, 2400),     # 原料转盘底座
-    (2220, 1070, 2400, 1330),    # 东侧二维码板立柱
+    (2365, 1070, 2400, 1330),    # 东侧二维码板立柱（官方图1实测贴东墙内侧 x≈2380~2400；原写2220会在x2070处生成假禁行带）
 )
 # 转盘实体核心禁行区（按 robot_radius=150mm 膨胀后封住 y>2050, x∈[875,1525]，不挡 (1200,2013) 停靠点）
 STATIC_FIXTURES_BLOCKED_MM: Tuple[Tuple[int, int, int, int], ...] = (
@@ -154,7 +160,8 @@ class FieldGridPlanner:
         self._scan_wall_t: float = 0.0
         self._scan_mono_hist: Deque[float] = deque(maxlen=40)
 
-        self._static_raw = self._build_rect_mask(tuple(self.islands_mm) + STATIC_FIXTURES_BLOCKED_MM)
+        self._static_raw = self._build_rect_mask(
+            tuple(self.islands_mm) + STATIC_FIXTURES_BLOCKED_MM + STATIC_WORKTABLES_MM)
         self._island_graze_mask = self._dilate1(self._build_rect_mask(self.islands_mm))
         self._fixture_mask = self._build_rect_mask(self.fixtures_mm)
         self._inflate_offsets = self._build_disk_offsets(self.robot_radius_mm)
@@ -657,8 +664,12 @@ class FieldGridPlanner:
     def _plan_on_blocked(self, start_mm: Tuple[float, float], goal_mm: Tuple[float, float],
                          blocked: Sequence[bool]) -> Optional[List[Tuple[int, int]]]:
         sc = self._nearest_free(blocked, *self.mm_to_cell(*start_mm))
-        gc = self._nearest_free(blocked, *self.mm_to_cell(*goal_mm))
-        if sc is None or gc is None:
+        gx_c, gy_c = self.mm_to_cell(*goal_mm)
+        if blocked[gy_c * GRID_W + gx_c]:
+            # 目标格被膨胀层占用时交由上层二档小膨胀重试，绝不静默挪终点冒充到达
+            return None
+        gc = (gx_c, gy_c)
+        if sc is None:
             return None
 
         # 硬约束：仅允许 4 向正交搜索（东/西/南/北），禁止任何斜向步进或斜线剪枝
@@ -814,13 +825,7 @@ class FieldGridPlanner:
                 pruned = _simplify_ortho(pruned, blocked)
 
         sx_i, sy_i = int(round(start_mm[0])), int(round(start_mm[1]))
-        gx_c, gy_c = self.mm_to_cell(*goal_mm)
-        goal_cell_free = not blocked[gy_c * GRID_W + gx_c]
-        end_xy = (
-            (int(round(goal_mm[0])), int(round(goal_mm[1])))
-            if goal_cell_free
-            else self.cell_to_mm(*gc)
-        )
+        end_xy = (int(round(goal_mm[0])), int(round(goal_mm[1])))
         ex_i, ey_i = end_xy
 
         def _snap_lane_val(v: int) -> int:
@@ -829,7 +834,6 @@ class FieldGridPlanner:
         def _build_exact_ortho_wps(
             cell_corners: Sequence[Tuple[int, int]],
             snap_lanes: bool,
-            snap_end: bool = True,
         ) -> Optional[List[Tuple[int, int]]]:
             if len(cell_corners) <= 1:
                 cs = self.mm_to_cell(sx_i, sy_i)
@@ -859,8 +863,7 @@ class FieldGridPlanner:
 
             # 首段贴合起点精确坐标、末段贴合终点精确坐标，消除一切微小斜边
             segs_val[0] = sy_i if segs_axis[0] == "H" else sx_i
-            if snap_end:
-                segs_val[-1] = ey_i if segs_axis[-1] == "H" else ex_i
+            segs_val[-1] = ey_i if segs_axis[-1] == "H" else ex_i
 
             out_wps: List[Tuple[int, int]] = []
             for idx_s in range(len(segs_axis) - 1):
@@ -874,9 +877,7 @@ class FieldGridPlanner:
                         out_wps.append(pt)
                 elif pt != out_wps[-1]:
                     out_wps.append(pt)
-            # 不贴末段时末点留在栅格车道上（与终点同 x 或同 y），终点本身不进拐点表
-            end_pt = (ex_i, ey_i) if snap_end else (
-                (ex_i, segs_val[-1]) if segs_axis[-1] == "H" else (segs_val[-1], ey_i))
+            end_pt = (ex_i, ey_i)
             if not out_wps or out_wps[-1] != end_pt:
                 out_wps.append(end_pt)
 
@@ -913,11 +914,6 @@ class FieldGridPlanner:
                     break
             if bad_seg < 0:
                 return merged
-            # 末段贴不上（单段路线两头都要贴、或贴出的末段压格）且终点格本身空闲：不贴末段重生成一次，
-            # 末点留在栅格车道上、终点本身不进拐点表（与终点残差小于一格）。
-            # 终点格已被占时保持原流程（一档出不了路线就退二档），"一档停在最近自由格"的既有行为不变
-            if snap_end and goal_cell_free and bad_seg == len(check_pts) - 2:
-                return _build_exact_ortho_wps(cell_corners, snap_lanes, snap_end=False)
             return None
 
         wps = _build_exact_ortho_wps(pruned, snap_lanes=True)

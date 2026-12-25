@@ -1192,7 +1192,8 @@ def atomic_write_json(path: str, data: dict) -> None:
 
 
 def start_embedded_web(daemon: flp.FieldNavDaemon, port: int, clear_flag_file: str,
-                       cam: "SimpleCamera | None" = None) -> None:
+                       cam: "SimpleCamera | None" = None,
+                       is_running_cb=None, web_host: str = "127.0.0.1") -> None:
     """复用 field_grid_viewer.py 的页面模板，在当前进程内起轻量 8767 网页（0 额外进程/0 重复 ROS2 节点）。
     cam 不为 None 时额外提供 /cam.mjpg 实时视觉调试流（浏览器直开，~4.5fps 轻载）。"""
     import field_grid_viewer as fgv
@@ -1205,6 +1206,13 @@ def start_embedded_web(daemon: flp.FieldNavDaemon, port: int, clear_flag_file: s
 
         def do_POST(self):
             if self.path == "/api/clear_obs":
+                if is_running_cb is not None and is_running_cb():
+                    print(f"[{_ts()}] [brain] 运行中拒绝网页清障请求 /api/clear_obs", flush=True)
+                    self.send_response(409)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"ok":false,"error":"robot running"}')
+                    return
                 try:
                     with open(clear_flag_file, "w", encoding="utf-8") as f:
                         f.write(str(time.time()))
@@ -1288,8 +1296,8 @@ def start_embedded_web(daemon: flp.FieldNavDaemon, port: int, clear_flag_file: s
                 self.wfile.write(body)
 
     def _serve():
-        srv = ThreadingHTTPServer(("0.0.0.0", int(port)), _H)
-        print(f"[brain] 轻量网页地图已开启: http://0.0.0.0:{port}", flush=True)
+        srv = ThreadingHTTPServer((web_host, int(port)), _H)
+        print(f"[brain] 轻量网页地图已开启: http://{web_host}:{port}", flush=True)
         srv.serve_forever()
 
     threading.Thread(target=_serve, daemon=True).start()
@@ -1346,6 +1354,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--clear-flag-file", default=CLEAR_FLAG_FILE_DEFAULT)
     p.add_argument("--web", action="store_true", help="启用内置 8767 网页地图（正式比赛可不传以省资源）")
     p.add_argument("--web-port", type=int, default=8767)
+    p.add_argument("--web-host", default="127.0.0.1")
     return p.parse_args()
 
 
@@ -1401,12 +1410,19 @@ def main() -> int:
     else:
         daemon.lidar_status = "sim"
 
-    if args.web:
-        start_embedded_web(daemon, args.web_port, args.clear_flag_file, cam)
-
     mcu_st: Optional[dict] = None
     prev_run_state: Optional[int] = None
     last_mcu_t = 0.0
+    start_sent_latch = False
+    saw_non_wait = False
+
+    def _robot_running() -> bool:
+        # run_state: 0=WAIT(FM_WAIT), 1=RUNNING, 2=DONE, 3=FAULT；非 WAIT 即本轮已启动
+        return bool(mcu_st is not None and mcu_st.get("run_state", 0) != 0)
+
+    if args.web:
+        start_embedded_web(daemon, args.web_port, args.clear_flag_file, cam,
+                           is_running_cb=_robot_running, web_host=args.web_host)
     last_vis_tx_t = 0.0
     last_vis_err_t = 0.0
     last_vis_log_t = 0.0
@@ -1451,6 +1467,11 @@ def main() -> int:
                                     pass
                             last_saved_ver = planner.persistent_version()
                             print(f"[{_ts()}] [brain] MCU 回到 WAIT，已自动清空持久障碍与预览路线", flush=True)
+                        if cur_rs != 0:
+                            saw_non_wait = True
+                        elif saw_non_wait:
+                            start_sent_latch = False
+                            saw_non_wait = False
                         prev_run_state = cur_rs
                         replies = daemon.handle_pose_goal(st)
                         for rep in replies:
@@ -1468,13 +1489,20 @@ def main() -> int:
                                       f"st={rep['status']} obs={obs_cnt} lid={int(lid_ok_flag)} "
                                       f"hz={hz_cur:.1f} wps={rep['waypoints']}", flush=True)
 
-            # 2) 检查触屏发车指令（零锁：有文件就立刻发 0x04 并预约 +0.5s 拍第一张持久快照）
+            # 2) 检查触屏发车指令（须 MCU 在线+ready_for_start 且本轮未发过 0x04）
             side = poll_start_cmd_file(args.start_cmd_file)
             if side is not None:
-                ok = link.send(encode_ui_start(side))
-                if ok:
-                    daemon.schedule_start_snapshot(delay_sec=0.5, now=now)
-                print(f"[{_ts()}] [brain] 发送触屏发车 0x04 side={side}({'北' if side == 1 else '南'}) ok={ok}", flush=True)
+                mcu_online_now = (mcu_st is not None) and ((now - last_mcu_t) <= 1.5)
+                if not mcu_online_now or not mcu_st.get("ready_for_start") or start_sent_latch:
+                    print(f"[{_ts()}] [brain] 忽略触屏发车指令 side={side}："
+                          f"online={mcu_online_now} ready={mcu_st.get('ready_for_start') if mcu_st else False} "
+                          f"latch={start_sent_latch}", flush=True)
+                else:
+                    ok = link.send(encode_ui_start(side))
+                    if ok:
+                        start_sent_latch = True
+                        daemon.schedule_start_snapshot(delay_sec=0.5, now=now)
+                    print(f"[{_ts()}] [brain] 发送触屏发车 0x04 side={side}({'北' if side == 1 else '南'}) ok={ok}", flush=True)
 
             daemon.maybe_take_snapshots(now=now)
 
@@ -1484,14 +1512,17 @@ def main() -> int:
                     os.remove(args.clear_flag_file)
                 except OSError:
                     pass
-                planner.clear_persistent_obstacles()
-                if args.map_file:
-                    try:
-                        planner.save_persistent_map(args.map_file)
-                    except OSError:
-                        pass
-                last_saved_ver = planner.persistent_version()
-                print(f"[{_ts()}] [brain] 已清空全部持久障碍", flush=True)
+                if _robot_running():
+                    print(f"[{_ts()}] [brain] 运行中拒绝清持久障碍（忽略清障标志文件）", flush=True)
+                else:
+                    planner.clear_persistent_obstacles()
+                    if args.map_file:
+                        try:
+                            planner.save_persistent_map(args.map_file)
+                        except OSError:
+                            pass
+                    last_saved_ver = planner.persistent_version()
+                    print(f"[{_ts()}] [brain] 已清空全部持久障碍", flush=True)
 
             # 4) 按 MCU 需求跑视觉并回发 0x02（idle=5Hz保活省CPU，active=15Hz实时对准）
             vmode = mcu_st["vision_mode"] if (mcu_st and (now - last_mcu_t) < 2.0) else 0

@@ -5,7 +5,6 @@
  * ------------------------------------------------------------------ */
 
 /* ══ 单件工作区动作入口（任务计划逐件传参）══ */
-static uint8_t s_item_place_ended;   /* 上一放置件完成停环侧观察位（下一件跳回零衔接） */
 
 bool Arm_SeqItemBusy(void) { return Arm_BenchSeqBusy(); }
 
@@ -39,6 +38,7 @@ static bool arm_fl_place_next_to_slot(void)
 
 bool Arm_SeqStartPlaceItem(uint8_t vehicle_slot, uint8_t target_ring, uint8_t layer)
 {
+    s_place_released_latch = 0u;
     if (vehicle_slot < 1u || vehicle_slot > 3u || target_ring < 1u || target_ring > 3u ||
         layer < 1u || layer > 2u) { return false; }
     if (Arm_BenchSeqBusy()) { return false; }
@@ -88,6 +88,7 @@ bool Arm_SeqStartRetrieveItem(uint8_t target_ring, uint8_t vehicle_slot, uint8_t
     s_fl_stack_ring_first  = 0u;
     s_seq_work_contact = s_fl_work_contact_base; /* 取回接触=单层基准（保留现场 sq=d 微调） */
     s_item_overlap_next_mm = overlap_next_fwd_mm;
+    s_place_only_mode = 0u;
     s_item_place_ended = 0u;
     if (!Arm_BenchSeqStartWorkPick()) { return false; }
     Dbg_Printf("[SEQ] retrieve item ring=%u slot=%u color=%u overlap=%ldmm\r\n",
@@ -214,6 +215,7 @@ bool Arm_BenchSeqSetHomeTele(int32_t pulse)
  * 不走相位机、不推进序列，只发一帧。 */
 bool Arm_BenchSeqLiftTo(int32_t pulse)
 {
+    if (Arm_BenchSeqBusy() || s_fl_need_theta_stop != 0u || s_seq.swing_ready != 0u) return false;
     if (pulse < 0) { pulse = 0; }
     if (pulse > ARM_SEQ_LIFT_MAX) { return false; }        /* 机械上限同 ARM_SEQ_LIFT_MAX */
     /* 一次性 sq=l 在首动之后偶发"驱动器ACK但不动"（Emm42 拒收位置命令，
@@ -350,6 +352,9 @@ bool Arm_BenchSeqSetTtAlign(float lat_gain, float fwd_gain)
 bool Arm_BenchSeqStartTurntable(void)
 {
     if (Arm_BenchSeqBusy()) { return false; }
+    s_place_only_mode = 0u;
+    s_item_place_ended = 0u;
+    s_place_released_latch = 0u;
     /* 互斥：生产起步后 s03=READY（非 WAIT），两态都许；
      * 其余执行体持轴/在途请求/升降伸缩未停稳时拒，防双执行体同时持轴（单 owner 环）。 */
     if ((s03_state != ARM03_WAIT && s03_state != ARM03_READY) ||
@@ -553,6 +558,9 @@ bool Arm_BenchSeqTtPoll(uint8_t *ok, uint8_t *holding, uint8_t *placed)
 
 void Arm_BenchSeqAbort(void)
 {
+    s_place_only_mode = 0u;
+    s_place_released_latch = 0u;
+    s_item_place_ended = 0u;
     if (s_seq_mat_sample_jog &&
         (s03_active_valid || s03_slot.occupied || s03_stop_pending || s03_theta_hold_pend)) {
         Dbg_Printf("[SEQ] mat sample jog busy; wait\r\n");
@@ -601,4 +609,21 @@ void Arm_BenchSeqAbort(void)
     }
     if (s_seq.tt_leg) { s_seq.tt_reason = ARM_SEQ_TT_STOP_USER; arm_seq_tt_finish_failed(); }
     s_seq.phase = ARM_SEQ_IDLE;
+}
+
+bool Arm_SeqTakePlaceReleased(void)
+{
+    if (s_place_released_latch == 0u) { return false; }
+    s_place_released_latch = 0u;
+    return true;
+}
+
+bool Arm_FieldEmergencyReleaseGrip(void)
+{
+    return arm_seq_grip_us(s_seq_slot_open_us);
+}
+
+bool Arm_FieldIsPlaceTouchdown(void)
+{
+    return s_seq.touched_down != 0u;
 }

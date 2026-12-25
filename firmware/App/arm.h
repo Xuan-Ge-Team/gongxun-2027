@@ -156,6 +156,9 @@ float Arm_RouteSweepDeg(float from_deg, float to_deg, int8_t dir, int *out_valid
 
 void Arm_Init(void);                       /* 冷启动 WAIT；不自动回零、使能、开爪 */
 void Arm_Task(void);                       /* 30ms 周期任务；WAIT 态无总线输出 */
+bool Arm_SeqTakePlaceReleased(void);          /* 读走并清零"放置已进 RELEASE 松爪"锁存 */
+bool Arm_FieldEmergencyReleaseGrip(void);     /* 仅发一次安全开爪(s_seq_slot_open_us)，不改相位/持料标志 */
+bool Arm_FieldIsPlaceTouchdown(void);         /* 当前序列是否已进入过 ARM_SEQ_PLACE */
 #if GC1_DBG04_MODE == 1 || GC1_TT_LEG || GC1_FIELD_LIGHT
 /* 台架直发单件序列：固定步表 + 每步取三轴最大预估耗时驻停；
  * 不读反馈、不过 PRECHECK/UNFOLD/静止/锚点/到位窗门。

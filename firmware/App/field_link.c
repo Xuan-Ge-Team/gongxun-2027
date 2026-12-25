@@ -270,6 +270,13 @@ bool FieldLink_TakeStart(uint8_t *side_out)
     return got;
 }
 
+void FieldLink_ClearStart(void)
+{
+    FL_LOCK();
+    s_start_pending = 0u;
+    FL_UNLOCK();
+}
+
 bool FieldLink_GetWaypoints(FieldNavWaypoints_t *out)
 {
     if (out == NULL) { return false; }

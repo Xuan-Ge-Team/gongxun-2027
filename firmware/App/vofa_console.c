@@ -225,6 +225,16 @@ static uint32_t VofaConsole_NextBenchId(void)
 static void cmd_exec(const char *cmd)
 {
     if (confirm_theta_frame(cmd)) { return; }
+#ifdef COMPETITION_BUILD
+    /* 比赛构建必须在最前端拦截所有 fm=/sq= 运动/调参/发车注入：
+       FieldMission_HandleVofaCmd 和下方 sq= 分支原本位于后面的白名单检查之前，
+       不在这里先拦就会让 fm=go/fm=code/fm=step 在比赛中照常执行。 */
+    if (strncmp(cmd, "fm=", 3) == 0 || strncmp(cmd, "sq=", 3) == 0 ||
+        strncmp(cmd, "j=", 2) == 0 || strncmp(cmd, "aj=", 3) == 0) {
+        Dbg_Printf("NAK %s (competition build)\r\n", cmd);
+        return;
+    }
+#endif
 #if defined(GC1_FIELD_LIGHT) && GC1_FIELD_LIGHT
     if (FieldMission_HandleVofaCmd(cmd)) { return; }
 #endif

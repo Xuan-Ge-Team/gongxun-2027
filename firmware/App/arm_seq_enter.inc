@@ -269,8 +269,14 @@ static void arm_seq_enter(ArmSeqPhase_t p)
          * PLACE_APPROACH 拍内切环停稳再给下放目标 */
         if (s_fl_place_wait == 0u) { s_seq.lift = s_seq_work_contact - ARM_SEQ_PLACE_GAP; }
         break;
-    case ARM_SEQ_PLACE:     s_seq.lift = s_seq_work_contact; break;
-    case ARM_SEQ_RELEASE:   arm_seq_grip_us(ARM_SEQ_GRIP_OPEN); break;
+    case ARM_SEQ_PLACE:
+        s_seq.touched_down = 1u;
+        s_seq.lift = s_seq_work_contact;
+        break;
+    case ARM_SEQ_RELEASE:
+        s_place_released_latch = 1u;
+        arm_seq_grip_us(ARM_SEQ_GRIP_OPEN);
+        break;
     case ARM_SEQ_CLEAR:     s_seq.lift = s_seq_ring_observe_lift; break;
     case ARM_SEQ_REOBSERVE: s_seq.lift = s_seq_ring_observe_lift; break;
     case ARM_SEQ_REDESCEND:
@@ -332,7 +338,7 @@ static void arm_seq_enter(ArmSeqPhase_t p)
         s_seq.tt_swing_start_th = current;   /* 外伸触发角进程基准=回转起始实际角 */
         /* 码垛放置即停空爪回车槽：回转前收爪到观察位（1800），全开1100会打车槽邻料
          * 。持料取回RETURN不在此收爪（保持闭爪持料）。 */
-        if (s_place_only_mode) { arm_seq_grip_us(s_seq_slot_open_us); }
+        if (s_place_only_mode && s_seq.tt_holding == 0u) { arm_seq_grip_us(s_seq_slot_open_us); }
         break;
     }
     case ARM_SEQ_HOME_APPROACH: {

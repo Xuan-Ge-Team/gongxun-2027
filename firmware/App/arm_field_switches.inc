@@ -199,6 +199,12 @@ static void arm_fl_calc_chassis_vel(int32_t dx, int32_t dy, int32_t adb, bool fo
     *vl_out = vl;
 }
 
+/* 码垛放置即停（sq=3）：车槽取料→环台放完→空爪回车槽待下次取料叠放，
+ * 不从环里取回。独立静态，Arm_BenchSeqStart 的 memset 不清；CLEAR→RETURN 而非 REOBSERVE。 */
+static uint8_t s_place_only_mode;
+static uint8_t s_item_place_ended;   /* 上一放置件完成停环侧观察位（下一件跳回零衔接） */
+static uint8_t s_place_released_latch; /* 进入过 ARM_SEQ_RELEASE 锁存（不受 s_seq memset 影响） */
+
 static void arm_fl_fail_place(const char *reason)
 {
     arm_fl_lf_release_if_owned(true);
@@ -207,6 +213,8 @@ static void arm_fl_fail_place(const char *reason)
     s_fl_stack_mat_color   = 0u;
     s_fl_place_stack_color = 0u;
     s_fl_place_check_en    = 0u;
+    s_place_only_mode      = 0u;
+    s_item_place_ended     = 0u;
     Dbg_Printf("[SEQ] place FAIL reason=%s\r\n", reason ? reason : "unknown");
     s_seq.phase = ARM_SEQ_IDLE;
 }
@@ -270,9 +278,6 @@ static uint8_t s_seq_tt_slot = 2u;
 static uint8_t s_seq_tt_queue[3];
 static uint8_t s_seq_tt_queue_n;
 static uint8_t s_seq_tt_queue_idx;
-/* 码垛放置即停（sq=3）：车槽取料→环台放完→空爪回车槽待下次取料叠放，
- * 不从环里取回。独立静态，Arm_BenchSeqStart 的 memset 不清；CLEAR→RETURN 而非 REOBSERVE。 */
-static uint8_t s_place_only_mode;
 /* 单色连续整流程码垛（sq=3<n>，n层）：放完层i同拍自动回车槽取料叠层i+1，
  * 层接触逐层抬一个料高（80mm=42640p）。独立静态，memset 不清。 */
 static uint8_t s_stack_total;
