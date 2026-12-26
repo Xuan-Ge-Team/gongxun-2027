@@ -5,8 +5,18 @@
    用途：台架验证数值观测（回读转速/位置等）。比赛 Competition 构建不得调用 */
 
 /* 单行缓冲上限：该缓冲位于 Dbg_Printf 栈帧（即调用者任务栈）上，
-   增大它会等量增加每个打印任务的栈开销；超长输出应拆行处理。 */
+   增大它会等量增加每个打印任务的栈开销；超长输出应拆行处理。
+   GC1_DBG_TIMESTAMP=1（摸底测量构建）预留 "[4294967295] " 共 13 字节前缀，
+   比赛构建保持 96 字节；该选项只改日志，不改控制逻辑。 */
+#ifndef GC1_DBG_TIMESTAMP
+#define GC1_DBG_TIMESTAMP 0
+#endif
+#if GC1_DBG_TIMESTAMP
+#define DBG_TIME_PREFIX_LEN 13
+#define DBG_LINE_MAX (96 + DBG_TIME_PREFIX_LEN)
+#else
 #define DBG_LINE_MAX 96
+#endif
 
 /* 一行**正文**的可用字节数 = 实发上限(DBG_LINE_MAX-1，留 1 给 NUL) − 结尾 CRLF。
    自己拼字符串上串口时按这个算，别按 DBG_LINE_MAX：超了会截断，且截断连 CRLF 一起吃掉、

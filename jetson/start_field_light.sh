@@ -4,19 +4,21 @@
 # 进程结构（从 6 进程压到 3 进程，省一半以上内存）：
 #   1. sllidar_node    — 思岚 C1 雷达驱动 (cp210x)
 #   2. field_brain.py  — 一体化串口 + HSV/圆环视觉 + 雷达持久障碍/A*避障 (+ 可选 --web 8767 地图)
-#   3. field_ui.py     — 极简无锁触屏界面（带字体缓存，仅 DISPLAY 可用或传 --ui 时启动）
+#   3. field_ui.py     — 极简无锁触屏界面（默认启动，传 --no-ui 可关）
 #
 # 用法:
-#   bash start_field_light.sh                # 联调模式（默认开 8767 网页地图 + 保留持久障碍）
+#   bash start_field_light.sh                # 比赛默认：启动触屏 UI、关闭 8767 网页地图
 #   bash start_field_light.sh --clear-map    # 换场/重摆障碍物时清空历史障碍
-#   bash start_field_light.sh --no-web       # 正式比赛模式（关闭 8767 网页，最省 Jetson 资源）
-#   bash start_field_light.sh --ui           # 同时启动触屏 field_ui.py
+#   bash start_field_light.sh --web          # 显式开启 8767 网页地图（仅绑本机 127.0.0.1）
+#   bash start_field_light.sh --no-web       # 关闭 8767 网页（默认）
+#   bash start_field_light.sh --ui           # 启动触屏 field_ui.py（默认开启）
+#   bash start_field_light.sh --no-ui        # 不启动触屏 field_ui.py
 set -euo pipefail
 
 VDIR="${VDIR:-$HOME/vision/Vision_test_20261029}"
 CLEAR_FLAG=""
-WEB_FLAG="--web"
-START_UI=0
+WEB_FLAG=""
+START_UI=1
 
 for arg in "$@"; do
   case "$arg" in
@@ -24,6 +26,7 @@ for arg in "$@"; do
     --no-web)    WEB_FLAG="" ;;
     --web)       WEB_FLAG="--web" ;;
     --ui)        START_UI=1 ;;
+    --no-ui)     START_UI=0 ;;
   esac
 done
 
@@ -143,6 +146,10 @@ elif [[ "$CAM_USB_ID" == 0bda:* && -f "$VDIR/hsv_profile_0bda.json" ]]; then
 elif [[ -f "$VDIR/hsv_profile.json" ]]; then
   HSV_ARGS=(--hsv-profile "$VDIR/hsv_profile.json")
 fi
+if [[ ${#HSV_ARGS[@]} -eq 0 ]]; then
+  echo "[start_field_light][ERROR] 未找到 HSV 颜色标定文件（hsv_profile*.json）且 HSV_PROFILE 未指定有效文件；必须先运行 color_detection.py 标定颜色后再发车！" >&2
+  exit 1
+fi
 
 WD_ARGS=()
 if [[ -n "${RESTART_LIDAR_SCRIPT:-}" && -f "$RESTART_LIDAR_SCRIPT" ]]; then
@@ -195,6 +202,11 @@ if ! pgrep -f "field_brain.py" >/dev/null 2>&1; then
   tail -n 20 /tmp/field_brain.log 2>/dev/null || true
   FAIL=1
 fi
+if [[ "$START_UI" -eq 1 ]] && ! pgrep -f "field_ui.py" >/dev/null 2>&1; then
+  echo "[start_field_light][ERROR] field_ui.py 未存活！日志末尾："
+  tail -n 20 /tmp/field_ui.log 2>/dev/null || true
+  FAIL=1
+fi
 
 echo "=== 运行进程 ==="
 pgrep -af "sllidar_node|field_brain|field_ui" | grep -v "bash -c" || true
@@ -202,6 +214,6 @@ echo "=== Jetson 内存与负载 ==="
 free -h 2>/dev/null || true
 uptime 2>/dev/null || true
 if [[ -n "$WEB_FLAG" ]]; then
-  echo "=== 8767 实时地图: http://$(hostname -I | awk '{print $1}'):8767 ==="
+  echo "=== 8767 实时地图（仅本机）: http://127.0.0.1:8767 ==="
 fi
 exit "$FAIL"

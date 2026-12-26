@@ -15,8 +15,10 @@ static int32_t s_seq_return_offset_th = -200; /* 仅回槽放料修正：往车�
 /* 只调回车放料半径；默认88不变，sq=H仅在空闲时修改，取料视觉及内侧0边界保持。 */
 static int32_t s_seq_home_tele = ARM_SEQ_HOME_TELE;
 /* 回转前的外伸工作位 */
-static int32_t s_seq_rot_tele = ARM_SEQ_ROT_TELE_DEF;
-static uint8_t s_seq_rot_tele_confirmed = 1u;   /* 1=现场已确认（未确认时日志明确告警） */
+static int32_t s_seq_rot_tele = FIELD_TT_ROT_TELE_P;
+/* 1=现场已确认：编译期不再是占位默认值 3600p，或运行期用 sq=x 实测确认。 */
+static uint8_t s_seq_rot_tele_confirmed = (FIELD_TT_ROT_TELE_P != ARM_SEQ_ROT_TELE_DEF) ? 1u : 0u;
+static uint8_t s_seq_rot_tele_warned = 0u;      /* 未确认只告警一次，防每个回转相位刷屏 */
 static uint8_t s_seq_lift_tele_armed;      /* 槽壁保护：LIFT 相位升降升过离壁间隙后置 1 才放行外伸 */
 /* 回转准备升降高度（sq=T<pulse> 覆盖） */
 static int32_t s_seq_swing_lift = 21333;
@@ -197,6 +199,12 @@ static void arm_fl_calc_chassis_vel(int32_t dx, int32_t dy, int32_t adb, bool fo
     *vl_out = vl;
 }
 
+/* 码垛放置即停（sq=3）：车槽取料→环台放完→空爪回车槽待下次取料叠放，
+ * 不从环里取回。独立静态，Arm_BenchSeqStart 的 memset 不清；CLEAR→RETURN 而非 REOBSERVE。 */
+static uint8_t s_place_only_mode;
+static uint8_t s_item_place_ended;   /* 上一放置件完成停环侧观察位（下一件跳回零衔接） */
+static uint8_t s_place_released_latch; /* 进入过 ARM_SEQ_RELEASE 锁存（不受 s_seq memset 影响） */
+
 static void arm_fl_fail_place(const char *reason)
 {
     arm_fl_lf_release_if_owned(true);
@@ -205,6 +213,8 @@ static void arm_fl_fail_place(const char *reason)
     s_fl_stack_mat_color   = 0u;
     s_fl_place_stack_color = 0u;
     s_fl_place_check_en    = 0u;
+    s_place_only_mode      = 0u;
+    s_item_place_ended     = 0u;
     Dbg_Printf("[SEQ] place FAIL reason=%s\r\n", reason ? reason : "unknown");
     s_seq.phase = ARM_SEQ_IDLE;
 }
@@ -268,9 +278,6 @@ static uint8_t s_seq_tt_slot = 2u;
 static uint8_t s_seq_tt_queue[3];
 static uint8_t s_seq_tt_queue_n;
 static uint8_t s_seq_tt_queue_idx;
-/* 码垛放置即停（sq=3）：车槽取料→环台放完→空爪回车槽待下次取料叠放，
- * 不从环里取回。独立静态，Arm_BenchSeqStart 的 memset 不清；CLEAR→RETURN 而非 REOBSERVE。 */
-static uint8_t s_place_only_mode;
 /* 单色连续整流程码垛（sq=3<n>，n层）：放完层i同拍自动回车槽取料叠层i+1，
  * 层接触逐层抬一个料高（80mm=42640p）。独立静态，memset 不清。 */
 static uint8_t s_stack_total;

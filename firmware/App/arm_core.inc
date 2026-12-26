@@ -43,15 +43,13 @@
 #define ARM_SEND_RETRY_MAX  3u       /* 同一目标连续发送失败上限 ⇒ EStop */
 #define ARM_STOP_RETRY_MAX  3u       /* 同一轴停车命令连续下发失败上限（超限也不认"已停稳"） */
 
-/* ---- 软件行程限幅：#5/#6 脉冲与 θ 目标的软件限位。当前为占位值（半量程，等效不限幅），
- * 换机构后按机械实测回填；占位值同时充当 |INT32_MIN| 取负 UB 的护栏
- * （Arm_LimitI32 保证 |p| ≤ 2^30）。 ---- */
-#define ARM_LIFT_MIN_PULSE (-1073741824)  /* TODO_MEASURE：#5 升降回零后允许的负向极限脉冲 */
-#define ARM_LIFT_MAX_PULSE ( 1073741824)  /* TODO_MEASURE：#5 正向极限脉冲 */
-#define ARM_TELE_MIN_PULSE (-1073741824)  /* TODO_MEASURE：#6 伸缩负向极限脉冲 */
-#define ARM_TELE_MAX_PULSE ( 1073741824)  /* TODO_MEASURE：#6 正向极限脉冲 */
-#define ARM_THETA_MIN_DEG  (-1.0e9f)      /* TODO_MEASURE：θ 允许最小角（°，多圈累计） */
-#define ARM_THETA_MAX_DEG  ( 1.0e9f)      /* TODO_MEASURE：θ 允许最大角（°） */
+/* ---- 软件行程限幅：#5/#6 为模型/机械文档名义边界（非实物行程实测）；θ 无可靠角域，仍保持显式未限幅。 ---- */
+#define ARM_LIFT_MIN_PULSE (0)             /* 模型级边界（非实车标定）：顶位零点，不再向负向走 */
+#define ARM_LIFT_MAX_PULSE (132000)        /* 模型级边界：沿用现场最大工作上限，约247.5mm */
+#define ARM_TELE_MIN_PULSE (-1200)         /* 模型级边界：横移内缩负向窗口 */
+#define ARM_TELE_MAX_PULSE (3700)          /* 模型级边界：横移外伸窗口，35.09p/mm */
+#define ARM_THETA_MIN_DEG  (-1.0e9f)       /* TODO_MEASURE：回转角域无模型依据，保持显式未限幅 */
+#define ARM_THETA_MAX_DEG  ( 1.0e9f)       /* TODO_MEASURE：同上 */
 
 typedef enum { ST_HOMING = 0, ST_TRACK, ST_FAULT, ST_WAIT } ArmState_t;
 static ArmState_t s_state = ST_WAIT;
@@ -121,6 +119,7 @@ static inline bool armwork_busy(void) { return false; }
 static void arm03_reset(void);   /* Arm_Init 复位 03 会话/基准/请求身份（重新上电语义） */
 
 static void arm_seq_tick(void);  /* 取放相位机，定义在 arm_seq_tick.inc；Arm_Task 每拍调用 */
+void Arm_BenchSeqAbort(void);    /* 定义在 arm_seq_field_entry.inc（部分宏配置下 arm.h 不声明原型） */
 static bool arm_seq_place_sample_active(void);
 
 /* 每轴"绝对位置语义"是否已登记（POSITION_OK 的前提；默认无效 ⇒ 转运永不开） */
@@ -522,7 +521,9 @@ static void arm_fault(void)
 
 void Arm_Task(void)
 {
-    arm_seq_tick();   /* 取放相位机：同一 X42 owner 逐拍推进，无请求时立即返回 */
+    if (s_state != ST_FAULT) {
+        arm_seq_tick();   /* 取放相位机：同一 X42 owner 逐拍推进，FAULT 态不再推进任何序列动作 */
+    }
     arm03_poll();     /* 03 启动展开引擎状态机轮询 */
 
     switch (s_state) {
@@ -716,10 +717,19 @@ ArmStatus_t Arm_Gripper(uint16_t us) { (void)us; return ARM_FAULT; }
 
 void Arm_EStop(void)
 {
-    /* 急停与取消共用同一套停止/保持：撤目标 + #5/#6 停车 + θ 就地伺服保持 + 夹爪不动作。
-       θ=伺服到最近已知位置并保持——从未收到过反馈才退回失能。
-       已在取消/保持中 ⇒ 不覆盖既有作废原因（判读要看第一因），也不重复打总线。
-       生产无转运在途，转运取消的作废调用为逻辑空操作。 */
+    /* 急停：先中止取放相位机（θ 回转中由 Abort 发原地保持），再撤升降/伸缩目标并置停车闩锁，
+       由 arm_fault()→arm_hold_step() 每拍补发停车并等新鲜零转速确认；θ 有历史反馈才补发就地保持。 */
+    Arm_BenchSeqAbort();
+    s_stop_pending = 3u;
+    s_stop_sent = 0u;
+    s_stop_try[0] = 0u;
+    s_stop_try[1] = 0u;
+    s_hold_latched = true;
+    if (s_theta_fb_ever) {
+        s_theta_hold_pend = true;
+        s_theta_hold_try = 0u;
+        s_theta_hold_gaveup = false;
+    }
     s_state = ST_FAULT;
     s_action_phase = ARM_PHASE_FAULT_HOLD;
     Dbg_Printf("[ARM] ESTOP\r\n");

@@ -198,7 +198,9 @@ static void arm_seq_tick(void)
                     arm_seq_lift_stopped() &&
                     arm_seq_tele_reached(s_seq.tele, ARM_SEQ_TELE_TOL_P) &&  /* B腿=回缩目标，A链=rot_tele（入口已设同值） */
                     arm_seq_tele_stopped()) {
-                    if (!s_seq_rot_tele_confirmed && s_seq.phase == ARM_SEQ_PRE_SWING) {
+                    if (!s_seq_rot_tele_confirmed && !s_seq_rot_tele_warned &&
+                        s_seq.tele == s_seq_rot_tele) {
+                        s_seq_rot_tele_warned = 1u;
                         Dbg_Printf("[SEQ] WARN rot tele=%ldp NOT field-confirmed (sq=x<pulse>)\r\n",
                                    (long)s_seq_rot_tele);
                     }
@@ -457,7 +459,10 @@ static void arm_seq_tick(void)
                                       ARM_SEQ_TOP_TOL_P)) { arm_seq_enter(ARM_SEQ_PLACE); }
         break;
     case ARM_SEQ_PLACE:
-        if (arm_seq_elapsed(ARM_SEQ_WORK_LIFT_MS + ARM_SEQ_TOP_WAIT_MS)) { Dbg_Printf("[SEQ] abort lift timeout\r\n"); s_seq.phase = ARM_SEQ_IDLE; }
+        if (arm_seq_elapsed(ARM_SEQ_WORK_LIFT_MS + ARM_SEQ_TOP_WAIT_MS)) {
+            Dbg_Printf("[SEQ] place lift tmo -> release\r\n");
+            arm_seq_enter(ARM_SEQ_RELEASE);
+        }
         else if (arm_seq_lift_reached(s_seq_work_contact, ARM_SEQ_TOP_TOL_P) &&
                  arm_seq_lift_stopped()) { s_seq.t_place_contact_ms = HAL_GetTick(); arm_seq_enter(ARM_SEQ_RELEASE); }
         break;
@@ -561,7 +566,7 @@ static void arm_seq_tick(void)
                    arm_seq_lift_stopped()) {
             /* 码垛放置即停：空爪回车槽到位即完成/衔接下层，
              * 不做 HOME_PLACE 降爪进槽+HOME_CLEAR 升顶的多余停车升降。 */
-            if (s_place_only_mode) { arm_seq_place_only_finish(); }
+            if (s_place_only_mode && s_seq.tt_holding == 0u) { arm_seq_place_only_finish(); }
             else { arm_seq_enter(ARM_SEQ_HOME_PLACE); }
         }
         break;

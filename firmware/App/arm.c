@@ -48,3 +48,11 @@
 #include "arm_seq_field_entry.inc"  /* 15. 现场任务入口、回槽收尾与调试参数 */
 #include "arm03_stop_jog.inc"  /* 16. 启动展开引擎（下）：停机保持与单轴点动 */
 #include "arm03_runtime.inc"  /* 17. 启动展开引擎（末）：就绪评估、展开流程、机械原语、主循环 */
+
+#if defined(GC1_HOST_SIM) && GC1_HOST_SIM
+/* 主机仿真专用：直达最低下发口，验证越界目标在编码/发送前被拒绝。 */
+bool Arm_HostSimSendAxis(uint8_t idx, int32_t target_pulse)
+{
+    return arm03_send_lift_tele_va(idx, target_pulse, 0u, 0u);
+}
+#endif

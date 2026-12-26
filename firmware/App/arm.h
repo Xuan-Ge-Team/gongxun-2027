@@ -156,6 +156,9 @@ float Arm_RouteSweepDeg(float from_deg, float to_deg, int8_t dir, int *out_valid
 
 void Arm_Init(void);                       /* 冷启动 WAIT；不自动回零、使能、开爪 */
 void Arm_Task(void);                       /* 30ms 周期任务；WAIT 态无总线输出 */
+bool Arm_SeqTakePlaceReleased(void);          /* 读走并清零"放置已进 RELEASE 松爪"锁存 */
+bool Arm_FieldEmergencyReleaseGrip(void);     /* 仅发一次安全开爪(s_seq_slot_open_us)，不改相位/持料标志 */
+bool Arm_FieldIsPlaceTouchdown(void);         /* 当前序列是否已进入过 ARM_SEQ_PLACE */
 #if GC1_DBG04_MODE == 1 || GC1_TT_LEG || GC1_FIELD_LIGHT
 /* 台架直发单件序列：固定步表 + 每步取三轴最大预估耗时驻停；
  * 不读反馈、不过 PRECHECK/UNFOLD/静止/锚点/到位窗门。
@@ -189,7 +192,7 @@ bool Arm_BenchSeqSetHomeTele(int32_t pulse); /* sq=H：空闲时设回槽伸缩8
 void Arm_BenchSeqSetSlotOpen(uint16_t us);  /* 台架车/槽取料夹爪开度（sq=g<us>） */
 void Arm_BenchGripSetUs(uint16_t us);       /* 台架夹爪单发（sq=o<us>，500..2500） */
 void Arm_BenchSeqSetSrcContact(int32_t pulse);  /* 车上/源端接触深度（sq=c<pulse>） */
-void Arm_BenchSeqSetRotTele(int32_t pulse); /* 现场确认回转外伸工作位（不写生产标定表） */
+bool Arm_BenchSeqSetRotTele(int32_t pulse); /* sq=x：空闲时确认回转外伸位 0..3700p（不改生产标定表） */
 void Arm_BenchSeqSetSwingLift(int32_t pulse); /* 回转前归顶目标覆盖（sq=T<pulse>；默认=顶2400） */
 void Arm_BenchSeqSetRingObserveLift(int32_t pulse); /* 环侧观察高度覆盖（sq=O<pulse>；默认=24000） */
 void Arm_BenchSeqSetSwingSpeed(float deg_per_s);   /* 回转θ速度覆盖（sq=S<deg/s>；30..150，默认=90） */

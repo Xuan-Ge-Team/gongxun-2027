@@ -70,6 +70,7 @@ static struct {
     uint32_t        last_warn_ms;
     bool            out_of_bounds;
     uint32_t        last_rej_ms;
+    uint8_t         plan_retry_cnt; /* 本轮 StartGoTo 内规划超时重试次数（比赛构建最多原地重试1次，不盲走固定路线） */
 } s_nav;
 
 /* fm=spd 现场可调的导航直行速度（mm/s）。 */
@@ -324,19 +325,21 @@ bool FieldNav_GetMapLocked(void)        { return s_nav.map_locked; }
 
 static bool seg_crosses_island_or_tt(float x0, float y0, float x1, float y1)
 {
-    /* 四黄岛 (550..1000 / 1400..1850) 与转盘核心 (1025..1375, 2200..2400) 外扩 140mm */
-    static const float boxes[5][4] = {
+    /* 四黄岛、转盘核心、白色作业台面条（暂存 x0..150,y910..1490；粗加工 x910..1490,y0..150）外扩 140mm */
+    static const float boxes[7][4] = {
         { 410.0f, 1260.0f, 1140.0f, 1990.0f },
         {1260.0f, 1260.0f, 1990.0f, 1990.0f },
         { 410.0f,  410.0f, 1140.0f, 1140.0f },
         {1260.0f,  410.0f, 1990.0f, 1140.0f },
         { 885.0f, 2065.0f, 1515.0f, 2400.0f },
+        {   0.0f,  770.0f,  290.0f, 1630.0f },
+        { 770.0f,    0.0f, 1630.0f,  290.0f },
     };
     for (int k = 0; k <= 24; k++) {
         const float t = (float)k / 24.0f;
         const float px = x0 + (x1 - x0) * t;
         const float py = y0 + (y1 - y0) * t;
-        for (int b = 0; b < 5; b++) {
+        for (int b = 0; b < 7; b++) {
             if (px > boxes[b][0] && px < boxes[b][2] && py > boxes[b][1] && py < boxes[b][3]) {
                 return true;
             }
@@ -594,6 +597,7 @@ bool FieldNav_StartGoTo(float goal_x_mm, float goal_y_mm, float goal_yaw_deg,
     s_nav.wp_idx          = 0u;
     s_nav.plan_loaded     = false;
     s_nav.final_turn_done = false;
+    s_nav.plan_retry_cnt  = 0u;
     s_nav.wait_plan_t0_ms = now_ms;
     s_nav.last_warn_ms    = now_ms;
     s_nav.mode            = FNAV_MODE_LIDAR;
@@ -827,10 +831,27 @@ void FieldNav_Tick(uint32_t now_ms)
             }
             if (!s_nav.plan_loaded) {
                 if ((uint32_t)(now_ms - s_nav.wait_plan_t0_ms) >= FIELD_NAV_PLAN_TIMEOUT_MS) {
+#ifdef COMPETITION_BUILD
+                    /* 比赛规则：离开启停区只能走灰道、不能盲撞随机障碍。规划超时绝不降级盲走固定路线；
+                       原地重试 1 次（累计约 6s，远低于 15s 静止红线），仍无有效路径则报 FNAV_FAILED 交任务层跳站。 */
+                    if (s_nav.plan_retry_cnt == 0u) {
+                        s_nav.plan_retry_cnt = 1u;
+                        s_nav.req_id++;
+                        if (s_nav.req_id == 0u) { s_nav.req_id = 1u; }
+                        s_nav.wait_plan_t0_ms = now_ms;
+                        publish_pose_goal();
+                        Dbg_Printf("[FNAV] plan tmo -> re-req %u (no blind fixed)\r\n", (unsigned)s_nav.req_id);
+                    } else {
+                        Dbg_Printf("[FNAV] plan tmo -> FAILED (no blind fixed)\r\n");
+                        FieldNav_Abort();
+                        s_nav.state = FNAV_FAILED;
+                    }
+#else
                     Dbg_Printf("[FNAV] plan tmo -> fixed req=%u p=(%d,%d) yaw=%d\r\n",
                                (unsigned)s_nav.req_id, (int)lroundf(s_nav.pose.x_mm),
                                (int)lroundf(s_nav.pose.y_mm), (int)lroundf(s_nav.pose.yaw_deg));
                     (void)FieldNav_FallbackToFixed(now_ms);
+#endif
                 }
                 return;
             }

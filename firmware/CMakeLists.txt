@@ -95,7 +95,8 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
 # 比赛构建开关：ON 时定义 COMPETITION_BUILD，禁用赛中调试/调参能力
 #   （VOFA 参数注入命令、JetsonLink 台架打印、SafetyTask 观测日志）
 #   用法：cmake --preset Release -DCOMPETITION_BUILD=ON（或 CLion CMake options 加同名变量）
-option(COMPETITION_BUILD "Competition build: disable runtime tuning/logs" OFF)
+option(COMPETITION_BUILD "Competition build: disable runtime tuning/logs" ON)
+# 现场调试/台架构建需要 fm=/sq= 与日志镜像时显式传 -DCOMPETITION_BUILD=OFF。
 if(COMPETITION_BUILD)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE COMPETITION_BUILD)
 endif()
@@ -130,6 +131,19 @@ if(GC1_WITH_IWDG)
 else()
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE GC1_WITH_IWDG=0)
     message("IWDG: DISABLED (diagnostic build for reset-source bisection - DO NOT RUN MOTORS / NOT FOR COMPETITION)")
+endif()
+
+# 阶段 0 摸底测量构建：USART6 每条日志加 [开机毫秒] 前缀，17 步结束各打一条耗时。
+# 默认 OFF，比赛构建不得开启；只为采集节拍表，不改控制逻辑。
+option(GC1_DBG_TIMESTAMP "Prefix USART6 debug lines with boot milliseconds (measurement build; not for competition)" OFF)
+if(GC1_DBG_TIMESTAMP)
+    if(COMPETITION_BUILD)
+        message(FATAL_ERROR "GC1_DBG_TIMESTAMP is a measurement option and cannot be combined with COMPETITION_BUILD")
+    endif()
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE GC1_DBG_TIMESTAMP=1)
+    message("Debug timestamps: ENABLED (measurement log build; controls unchanged)")
+else()
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE GC1_DBG_TIMESTAMP=0)
 endif()
 
 # IMU 诊断旁路：HWT101 的 0x52 帧捕获三张表（帧型直方图 / 整帧原文 / 成对环）。

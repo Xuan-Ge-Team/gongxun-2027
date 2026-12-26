@@ -182,6 +182,13 @@ static volatile uint8_t s_seq_tele_tx;   /* 最近一次伸缩事务的 MotorBus
 /* 显式速度/acc 版本：台架相位分档用；帧编码/伸缩原点/计账只此一份。 */
 static bool arm03_send_lift_tele_va(uint8_t idx, int32_t target_pulse, uint16_t vel, uint8_t acc)
 {
+    if (idx == 0u) {
+        if (target_pulse < ARM_LIFT_MIN_PULSE || target_pulse > ARM_LIFT_MAX_PULSE) { return false; }
+    } else if (idx == 1u) {
+        if (target_pulse < ARM_TELE_MIN_PULSE || target_pulse > ARM_TELE_MAX_PULSE) { return false; }
+    } else {
+        return false;
+    }
     uint8_t addr = (idx == 0u) ? (uint8_t)ARM_ADDR_LIFT : (uint8_t)ARM_ADDR_TELE;
     uint32_t mag;
     if (idx == 1u) {

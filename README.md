@@ -171,15 +171,34 @@
 cd firmware
 cmake -S . -B build/A_FIELD_LIGHT -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=<firmware 的绝对路径>/cmake/gcc-arm-none-eabi.cmake \
-  -DCMAKE_BUILD_TYPE=Release -DGC1_FIELD_LIGHT=ON -DGC1_WITH_TOWER_ARM=ON
+  -DCMAKE_BUILD_TYPE=Release -DGC1_FIELD_LIGHT=ON -DGC1_WITH_TOWER_ARM=ON \
+  -DCOMPETITION_BUILD=ON
 cmake --build build/A_FIELD_LIGHT
 ```
 
-产物是 `build/A_FIELD_LIGHT/GC_1.bin`（171116 字节）。
+产物是 `build/A_FIELD_LIGHT/GC_1.bin`（2026-12-25 改进后 171152 字节）。
 
 - `GC1_FIELD_LIGHT=ON` 必须和 `GC1_WITH_TOWER_ARM=ON` 一起给。
+- 上场固件必须带 `COMPETITION_BUILD=ON`（现已默认 ON）：它会关闭 `fm=`/`sq=`/`j=` 等调试控制注入。台架/现场调参若要用 `fm=`、`sq=`，需显式 `-DCOMPETITION_BUILD=OFF` 另编调试固件，测完换回比赛固件（且注意 `A_FIELD_TIME` 测量构建默认关 `COMPETITION_BUILD`，只能用于调试摸底，严禁比赛发车用）。
 - **本目录只保证这一种配置能编译。** `CMakeLists.txt` 里其它构建选项对应的源文件已经不在包里。
 - 同一份源码、同一版本工具链，每次重编得到的 `.bin` 逐字节相同，SHA-256 见文末“版本身份”。可以用它确认自己的编译环境没问题。
+
+### 阶段 0 节拍测量构建（可选，不能用于比赛）
+
+摸底 17 步节拍时，在比赛配置基础上加 `-DGC1_DBG_TIMESTAMP=ON` 另建一个目录（如 `build/A_FIELD_TIME`）编译烧录。该构建只改 USART6 日志：
+
+- 每条调试日志行首带 `[开机毫秒] `（如 `[12345] [SEQ] lift released ...`），时间取日志产生时刻，不受串口排队延迟影响。
+- 每步结束打印 `[FM] step <号> <名称> done <毫秒>ms`。
+- 原有控制、互锁和参数不变；默认 OFF，与 `COMPETITION_BUILD=ON` 互斥，构建时需显式加 `-DCOMPETITION_BUILD=OFF`（仅调试用）。测完切回正常的 `A_FIELD_LIGHT` 固件。
+
+### 阶段 0 测量构建重新配置命令
+
+```bash
+cmake -S . -B build/A_FIELD_TIME -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE=<firmware 的绝对路径>/cmake/gcc-arm-none-eabi.cmake \
+  -DCMAKE_BUILD_TYPE=Release -DGC1_FIELD_LIGHT=ON -DGC1_WITH_TOWER_ARM=ON \
+  -DCOMPETITION_BUILD=OFF -DGC1_DBG_TIMESTAMP=ON
+```
 
 ### 烧录
 
@@ -216,9 +235,9 @@ openocd -f tark_wireless_dap.cfg -c "adapter speed 1000" -c init -c "reset run" 
 把 `jetson/` 里的内容放到 Jetson 的 `~/vision/Vision_test_20261029`（可以用环境变量 `VDIR` 换路径），先按下一节做一次颜色标定，然后：
 
 ```bash
-bash start_field_light.sh --ui         # 雷达 + 主程序 + 触屏界面
-bash start_field_light.sh --clear-map  # 换场地或挪过障碍物时先清掉历史障碍
-bash start_field_light.sh --no-web     # 比赛时关掉网页地图
+bash start_field_light.sh               # 比赛默认：雷达 + 主程序 + 触屏界面（不开网页；无 HSV 标定文件会拒绝启动）
+bash start_field_light.sh --clear-map   # 换场地或挪过障碍物时先清掉历史障碍
+bash start_field_light.sh --web         # 仅调试时显式开启本机 127.0.0.1:8767 网页地图
 ```
 
 启动脚本会自动找串口：STM32 链路按驱动名 `ch341` 找，雷达按 `cp210x` 找。可以用环境变量 `MCU_UART`、`LIDAR_PORT`、`CAMERA_DEV` 手动指定。
@@ -232,7 +251,7 @@ cd ~/vision/Vision_test_20261029
 python3 color_detection.py --hsv-profile hsv_profile.json --device 0
 ```
 
-文件不存在时工具会从空白配置开始。窗口里的操作：
+文件不存在时工具会从空白配置开始。**没有生成 HSV 标定文件时，`start_field_light.sh` 会直接报错退出**（不再空跑带失效视觉上场比赛）。窗口里的操作：
 
 | 操作 | 作用 |
 |---|---|
@@ -291,13 +310,13 @@ python3 color_detection.py --hsv-profile hsv_profile.json --device 0
 
 | 部件 | 大小 | SHA-256 |
 |---|---|---|
-| 固件 `GC_1.bin` | 171116 字节 | `cae5777fec14c7ff3903c0021089b373444a8b2def10da104a94cc5e731ca230` |
-| `jetson/field_brain.py` | 76580 字节 | `3dd5bdbb90ee47c5`… |
-| `jetson/field_lidar_planner.py` | 68029 字节 | `fd141e1ef80330ed`… |
-| `jetson/field_ui.py` | 17236 字节 | `6a995edc2feef232`… |
-| `jetson/start_field_light.sh` | 7527 字节 | `dc9385034646383b`… |
+| 原 11-29 基线固件 `GC_1.bin`（未改动源码重编） | 171116 字节 | `cae5777fec14c7ff3903c0021089b373444a8b2def10da104a94cc5e731ca230` |
+| 2026-12-25 规则整改比赛固件 `build/A_FIELD_LIGHT/GC_1.bin`（`COMPETITION_BUILD=ON`） | 170672 字节 | `c6338ce87fa9899a27ef69eace78a044274897e21a52f06bfaf869723c7f0dd5` |
+| 2026-12-25 规则整改前固件（仅保留历史对照） | 171152 字节 | `9f047ba40de90b3590b4a680e1e0965f26d6b219b2c6e5188de76fdca3d36831` |
 
-车上实际部署的是 2026-11-29 的版本。本目录在它的基础上只整理了源码的可读性，没有改任何运行代码：删掉 `arm.c` 里现场不编译的分支，并把它按功能拆成 17 个分块文件，`motion.c` 也拆成了 11 块；加入标定工具 `color_detection.py`。固件重新编译得到的 `.bin` 与车上逐字节相同；上位机脚本去掉注释后与车上版本相同，所以上表里上位机几个文件的大小和校验值与车上的不一样，功能没有差别。
+车上实际部署的是 2026-11-29 的版本。原始目录在它的基础上只整理了源码的可读性，没有改任何运行代码：删掉 `arm.c` 里现场不编译的分支，并把它按功能拆成 17 个分块文件，`motion.c` 也拆成了 11 块；加入标定工具 `color_detection.py`。原始源码重新编译得到的 `.bin` 与车上逐字节相同；上位机脚本去掉注释后与车上版本相同，所以上表里上位机几个文件的大小和校验值与车上的不一样，功能没有差别。
+
+2026-12-25 在本目录做了三项改进（未改互锁顺序和默认运动参数，上位机未动）：回转外伸位默认值不再冒充“现场已确认”，且 `sq=x` 确认值跨取放件保留；增加只影响 USART6 日志的测量构建选项 `GC1_DBG_TIMESTAMP`（默认 OFF）；依据模型/机械文档在升降、横移最低下发口加入模型级行程护栏（升降 0..132000p、横移 -1200..3700p，非实物行程标定；回转角域仍无可靠依据未限幅；主机专用测试入口仅在 `GC1_HOST_SIM` 下编译）。默认固件的 SHA-256 因此与车上 11-29 基线不同，烧录前看清上表。测量固件只用于摸底，不可用于比赛。主机 SIL 与验证报告在 `../sim/` 和 `../电控完善报告.md`。
 
 ## 第三方组件与许可
 

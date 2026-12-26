@@ -847,7 +847,9 @@ void JetsonLinkTaskEntry(void *argument)
    * - RX：硬件 Circular DMA1_Stream1 512B 环 -> FieldLink_FeedByte（0x02 视觉 / 0x03 拐点 / 0x04 发车）
    * - TX：10Hz + 变更即发（≥40ms 节流）合并为唯一 0x01 MCU_STATUS 帧（50B） */
   uint32_t last_tx_ms = 0u;
+#ifndef COMPETITION_BUILD
   uint32_t last_dump  = HAL_GetTick();
+#endif
   uint8_t  prev_rs    = 0xFFu;
   uint8_t  prev_step  = 0xFFu;
   uint8_t  prev_rdy   = 0xFFu;

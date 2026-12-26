@@ -291,6 +291,14 @@ static float arm_seq_tt_limit(float value, float limit)
 static void arm_seq_tt_watch(bool predesc_armed)
 {
     const uint32_t now = HAL_GetTick();
+    /* TT_WAIT 等窗墙钟硬上限：不被"目标仍在画面内"刷新（t_phase_ms 在 TT_WAIT 内不被改写）。 */
+    if (!predesc_armed &&
+        (uint32_t)(now - s_seq.t_phase_ms) > ARM_SEQ_TT_WAIT_HARD_MS) {
+        Dbg_Printf("[SEQ] tt wait hard tmo\r\n");
+        s_seq.tt_reason = ARM_SEQ_TT_STOP_TIMEOUT;
+        s_seq.phase = ARM_SEQ_IDLE;
+        return;
+    }
     if ((uint32_t)(now - s_seq.tt_sector_ms) > ARM_SEQ_TT_ALIGN_SECTOR_TIMEOUT_MS) {
         Dbg_Printf("[SEQ] tt follow sector lost, abort\r\n");
         s_seq.tt_reason = ARM_SEQ_TT_STOP_SECTOR;
@@ -413,7 +421,7 @@ static void arm_seq_tt_watch(bool predesc_armed)
     s_seq.tt_reason = centered ? ARM_SEQ_TT_WAIT_COUNT : ARM_SEQ_TT_WAIT_WINDOW;
     /* 两份新同色图入实际夹持窗即可下探；不要求先见转动、低速或五帧驻停。
      * 已有对弧ALIGN仍独立执行R4驻停小步，未改变它的收敛口径。 */
-    if (s_seq.tt_stable >= 2u && arm_seq_theta_reached()) {
+    if (s_seq.tt_stable >= 2u && arm_seq_theta_reached() && arm_seq_tt_parked()) {
         /* 下探深度补偿——料心不在同一圆弧时按 dy 把伸缩收敛到料心半径（底盘静止深度全交伸缩；
          * 真实 tele 反馈、钳±15mm 防坏帧、行程上下界保留回缩余量）。 */
         if (labs(vr.dy) > ARM_SEQ_TT_ALIGN_FINE_PX) {

@@ -74,6 +74,7 @@
 #define ARM_SEQ_TT_FRAME_MS     300u  /* 沿既有视觉新鲜度，旧图不续速度命令 */
 #define ARM_SEQ_TT_TELE_P_MM    35.09f /* 已测伸缩比例；扫码侧正tele与正lat同向 */
 #define ARM_SEQ_TT_ALIGN_SECTOR_TIMEOUT_MS 20000u /* 对位/跟随扇区失联上限：连续无近站经过才放弃（6s/圈≈3圈） */
+#define ARM_SEQ_TT_WAIT_HARD_MS 8000u /* TT_WAIT 驻停等窗墙钟硬上限（不被"目标在画面内"刷新） */
 #define ARM_SEQ_TT_FOLLOW_STEP_MM 10.0f  /* 跟随单步钳幅：一次刷出不超过此值 */
 /* 参考 XAUT ±22px 容差与保守步进：
  * 1) 捕带 140px（容忍避障停车 ±5cm 偏差）；
@@ -372,6 +373,7 @@ uint32_t t_chassis_still_ms;   /* 底盘最后一次实际运动结束 */
     uint8_t  tt_swing_extend_done; /* 转盘腿回转中外伸已触发（角度触发一次性） */
     int32_t  tt_swing_start_th;    /* 转盘腿回转起始角（外伸触发角进程基准） */
     uint8_t  tt_holding, tt_placed; /* 释放等待完成前按持料处理，完成后单独记录入槽。 */
+    uint8_t  touched_down;          /* 本序列已进入过 ARM_SEQ_PLACE（物料底面可能已触地） */
     uint8_t  swing_cmd_sent, swing_near_valid;
     uint32_t swing_cmd_ms, swing_near_ms;
     int64_t  lift_mark;     /* 进入回转段时 #5 的有符号多圈计数 */

@@ -332,7 +332,7 @@ static void arm_seq_reference(void)
     const bool vision_ok = arm_seq_vision_ok(now);
     if (vision_ok) { s_seq.vision_wait_ms += now - s_seq.t_vision_ms; }
     s_seq.t_vision_ms = now;
-    if (s_seq.vision_wait_ms > ARM_SEQ_REF_MAX_MS) {
+    if ((uint32_t)(now - s_seq.t_phase_ms) > ARM_SEQ_REF_MAX_MS) {
         if (s_place_only_mode && !s_seq.ring_start && s_fl_align_latched != 0u) {
             /*  底盘对环已真收敛，253 超时不再直接丢料，交后续复核(先修再核)把关 */
             Dbg_Printf("[SEQ] ref253 tmo -> place check (align_ok)\r\n");

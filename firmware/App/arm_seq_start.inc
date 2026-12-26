@@ -46,6 +46,9 @@ bool Arm_BenchSeqStartupHome(void)
 bool Arm_BenchSeqStartWorkPick(void)
 {
     if (Arm_BenchSeqBusy()) { return false; }
+    s_place_only_mode = 0u;
+    s_item_place_ended = 0u;
+    s_place_released_latch = 0u;
     DmFeedbackSnapshot_t fb;
     if (!DM_GetFeedbackSnapshot(&fb) || !fb.valid || !fb.generation ||
         (uint32_t)(HAL_GetTick() - fb.sampled_ms) > ARM_FB_FRESH_MS ||

@@ -54,16 +54,9 @@ static const FieldLeg_t s_leg_scan_to_raw[] = {
     { MOTION_ROUTE_STRAIGHT, 885.0f,    0.0f,   0.0f, FIELD_MOTION_FAST_SPEED_MM_S }, /* 中线直行至原料区（预留约 50mm 补偿使物料落入 ROI） */
     { MOTION_ROUTE_TURN,       0.0f,    0.0f, -90.0f, 0.0f },
 };
-/* 南侧无避障固定路线：南北车头同向朝南（yaw=-90），出区后倒车北上，
- * 只转一次 90° 到 yaw=0 再倒车西进到 RAW。 */
-static const FieldLeg_t s_leg_scan_to_raw_south[] = {
-    { MOTION_ROUTE_STRAIGHT, -1700.0f,  0.0f,   0.0f, FIELD_MOTION_FAST_SPEED_MM_S }, /* 倒车北上 */
-    { MOTION_ROUTE_TURN,       0.0f,     0.0f,  90.0f, 0.0f },                       /* 转到 yaw=0 */
-    { MOTION_ROUTE_STRAIGHT,  -905.0f,   0.0f,   0.0f, FIELD_MOTION_FAST_SPEED_MM_S }, /* 倒车西进 */
-};
 static const FieldLeg_t s_leg_raw_to_rough[] = {
     { MOTION_ROUTE_TURN,       0.0f,    0.0f, -90.0f, 0.0f },
-    { MOTION_ROUTE_STRAIGHT,1600.0f,    0.0f,   0.0f, FIELD_MOTION_FAST_SPEED_MM_S },
+    { MOTION_ROUTE_STRAIGHT, (float)(FIELD_RAW_Y_MM - FIELD_ROUGH_Y_MM), 0.0f, 0.0f, FIELD_MOTION_FAST_SPEED_MM_S },
     { MOTION_ROUTE_TURN,       0.0f,    0.0f, -90.0f, 0.0f },
 };
 static const FieldLeg_t s_leg_rough_to_temp[] = {
@@ -144,6 +137,7 @@ static struct {
     uint8_t    step_idx;
     bool       step_entered;
     uint32_t   step_t0_ms;
+    uint32_t   run_t0_ms;          /* 本轮发车时刻：用于180s运行时间预算 */
     bool       unfolded;
     bool       unfold_started;
     bool       nav_started;        /* step0 补扫是否已下发（等 IMU 就绪再发，绝不误判 FAULT） */
@@ -175,6 +169,13 @@ static struct {
     uint8_t    nav_retry;          /* 段失败重试计数（0=原段重发, 1=切固定路线, >=2=跳过继续） */
     bool       nav_cmd_sent;       /* 当前移动子段是否已成功下发 */
     uint8_t    move_sub_stage;     /* nav=1 去原料区分段经过东扫码走廊 */
+    uint8_t    qr_attempt;         /* WAIT_QR 当前尝试的第几个扫码停车位 */
+    bool       qr_nav_started;     /* WAIT_QR 当前停车位导航是否已下发 */
+    bool       qr_waiting_still;   /* 已到扫码停车位，正在静止等扫码 */
+    uint32_t   qr_wait_t0_ms;      /* 当前扫码车位静止等待起点 */
+    bool       qr_go_raw;          /* 已拿到任务码，正在从扫码位开往原料区 */
+    bool       qr_go_retried;      /* 去原料区导航失败后是否已重试过一次 */
+    uint8_t    item_slot[3];       /* 本批第i件实际放入的车槽号1..3（跳件/占槽重分配后仍能对回原槽） */
     bool       raw_preswing_ok;    /* RAW 抓料前确认塔吊已转到工作侧 +18426 */
     uint32_t   preswing_tx_ms;
     uint8_t    work_cur_ring;      /* 工作区当前车体正对圆环号(1..3，到站名义居中=2) */
@@ -185,6 +186,7 @@ static struct {
     uint8_t    align_target_ring;  /* 本件交给 CHASSIS_ALIGN 对准的目标环号(1..3) */
     bool       slot_has_item[3];   /* 三槽实料台账，跳件不误抓空槽/压槽内已有料 */
     bool       rough_ring_has_item[4]; /* 粗加工环1..3放料台账 */
+    uint8_t    ring_src_slot[4];     /* 粗加工环1..3上的料原本来自哪个车槽1..3，取回时放回原槽 */
     uint8_t    rough_ring_color[4];    /* 粗加工环1..3已放物料色号（供邻环有料时颜色校验） */
     bool       work_aligned;      /* 本工位已对准过（后续件免底盘对环） */
     bool       item_prev_ok;      /* 同工位上一件正常完成（决定本件能否走"同站衔接"并行切环） */
@@ -267,6 +269,16 @@ static bool set_task_code_str(const char *raw15, FieldTaskSrc_t src)
     return true;
 }
 
+static void publish_qr_task(const TaskCode_t *qr)
+{
+    uint32_t prim = __get_PRIMASK();
+    __disable_irq();
+    s_fm.task       = *qr;
+    s_fm.task_valid = true;
+    s_fm.task_src   = TASK_SRC_QR;
+    __set_PRIMASK(prim);
+}
+
 static void poll_qr_background(void)
 {
     /* 真扫或手工注入(fm=code)锁定不覆写；仅无码或兜底码且第一件尚未开抓时接受真扫码 */
@@ -279,9 +291,7 @@ static void poll_qr_background(void)
     TaskCode_t qr;
     if (QR_GetCode(&qr) != 0u) {
         const bool was_fb = (s_fm.task_src == TASK_SRC_FALLBACK);
-        s_fm.task       = qr;
-        s_fm.task_valid = true;
-        s_fm.task_src   = TASK_SRC_QR;
+        publish_qr_task(&qr);
         rebuild_temp_ring_map();
         Dbg_Printf(was_fb ? "[FM] QR late=%s\r\n" : "[FM] QR latched=%s\r\n", s_fm.task.raw);
     }
@@ -298,7 +308,8 @@ static void inject_tt_calibration(void)
     Arm_BenchSeqSetSwingSpeed(s_fm.swing_speed_dps);   /* fm=sw */
     (void)Arm_FieldSetLiftSpeed(s_fm.lift_speed_rpm);  /* fm=lspd */
     Arm_FieldSetTtQuick(s_fm.tt_quick != 0u);          /* fm=ttq */
-    Arm_BenchSeqSetRotTele(FIELD_TT_ROT_TELE_P);
+    /* 回转外伸位由 arm 模块静态初值取 FIELD_TT_ROT_TELE_P；这里不重注，
+     * 否则现场 sq=x 确认的值会在下一件启动时被默认 3600p 覆盖。 */
     (void)Arm_BenchSeqSetHomeTele(FIELD_TT_HOME_TELE_P);
     Arm_BenchSeqTrimTheta(s_fm.slot_trim_set ? s_fm.slot_trim_cdeg : FIELD_ARM_SLOT_TRIM_CDEG);
     Arm_BenchSeqTrimWorkTheta(work_trim_total_cdeg());
@@ -333,11 +344,34 @@ static void fm_next_item(void)
     s_fm.align_target_ring = 0u;
 }
 
+/* 为第 i 件挑一个空闲车槽（优先名义槽 i+1，避开回收/前件遗留占用），找不到返回 0 */
+static uint8_t pick_free_slot(uint8_t prefer_idx0)
+{
+    if (prefer_idx0 < 3u && !s_fm.slot_has_item[prefer_idx0]) {
+        return (uint8_t)(prefer_idx0 + 1u);
+    }
+    for (uint8_t s = 1u; s <= 3u; s++) {
+        if (!s_fm.slot_has_item[s - 1u]) { return s; }
+    }
+    return 0u;
+}
+
 /* 单件失败/超时/启动超时统一处理——若当前持料先按互锁送回车槽释放，再跳下一件，绝不重试或整场停死 */
 static void begin_item_skip_or_recover(uint8_t slot, const char *why, uint32_t now_ms)
 {
     s_fm.item_active = false;
     s_fm.item_t0_ms  = now_ms;
+    /* 若放置松爪已发生过或物料已进入过 PLACE 接触段，不得再走持料回收去抬已触地/已放下的料 */
+    if (Arm_SeqTakePlaceReleased() || Arm_FieldIsPlaceTouchdown()) {
+        if (Arm_BenchSeqIsHolding()) {
+            (void)Arm_FieldEmergencyReleaseGrip();
+            Arm_BenchSeqAbort();
+            Arm_SeqForceClearHolding();
+        }
+        s_fm.item_recovering = false;
+        fm_next_item();
+        return;
+    }
     if (Arm_BenchSeqIsHolding()) {
         s_fm.item_recovering      = true;
         s_fm.item_recover_slot    = slot;
@@ -357,13 +391,16 @@ static bool tick_item_recover(uint32_t now_ms)
         poke_dm_feedback_if_stale(now_ms);
         if (Arm_FieldRecoverToSlot(s_fm.item_recover_slot)) {
             s_fm.item_recover_started = true;
+            s_fm.item_t0_ms = now_ms;   /* 回收阶段超时从真正开始回收时起算，避免包含前面4s启动重试 */
             return true;
         }
         if ((uint32_t)(now_ms - s_fm.item_recover_t0_ms) >= 4000u) {
-            Dbg_Printf("[FM] recover start tmo -> skip\r\n");
-            /* DM 反馈失联无法回槽时，至少先靠 X42 升到安全回转高度，防低位碰撞开车 */
-            (void)Arm_BenchSeqLiftTo(FIELD_TT_SWING_LIFT_P);
+            Dbg_Printf("[FM] recover start tmo -> release grip\r\n");
+            /* 无法回槽时绝不带着爪中物料继续抓下一件或跨区：先原地松爪释放物料 */
+            (void)Arm_FieldEmergencyReleaseGrip();
+            Arm_BenchSeqAbort();
             Arm_SeqForceClearHolding();
+            s_fm.slot_has_item[s_fm.item_recover_slot - 1u] = true;
             s_fm.item_recovering = false;
             fm_next_item();
             s_fm.item_t0_ms = now_ms;
@@ -372,9 +409,17 @@ static bool tick_item_recover(uint32_t now_ms)
         return true;
     }
     if (!Arm_BenchSeqBusy()) {
+        const uint8_t rslot = s_fm.item_recover_slot;
         if (Arm_BenchSeqIsHolding()) {
+            /* 序列虽停但爪子未开：先补发开爪，不把仍夹着的料当作已释放 */
+            (void)Arm_FieldEmergencyReleaseGrip();
             Arm_SeqForceClearHolding();
+            s_fm.slot_has_item[rslot - 1u] = true;
+        } else {
+            /* 已确认入槽松爪（tt_placed 或回槽完成）：记入槽台账 */
+            s_fm.slot_has_item[rslot - 1u] = true;
         }
+        Arm_SeqTakePlaceReleased();
         Dbg_Printf("[FM] recover done -> skip i=%u\r\n", (unsigned)s_fm.item_idx);
         s_fm.item_recovering = false;
         fm_next_item();
@@ -382,8 +427,13 @@ static bool tick_item_recover(uint32_t now_ms)
         return false;
     }
     if ((uint32_t)(now_ms - s_fm.item_recover_t0_ms) >= FIELD_RECOVER_TIMEOUT_MS) {
+        /* 回收超时兜底：先原地松爪释放物料，再中止序列并清软件持料锁，严禁夹着料跨区 */
+        (void)Arm_FieldEmergencyReleaseGrip();
+        (void)Arm_FieldEmergencyReleaseGrip();
         Arm_BenchSeqAbort();
         Arm_SeqForceClearHolding();
+        s_fm.slot_has_item[s_fm.item_recover_slot - 1u] = true;
+        Arm_SeqTakePlaceReleased();
         Dbg_Printf("[FM] recover tmo -> skip i=%u\r\n", (unsigned)s_fm.item_idx);
         s_fm.item_recovering = false;
         fm_next_item();
@@ -395,6 +445,12 @@ static bool tick_item_recover(uint32_t now_ms)
 
 static void fm_advance(uint32_t now_ms)
 {
+#if GC1_DBG_TIMESTAMP
+    if (s_fm.step_idx < FIELD_SCRIPT_LEN) {
+        Dbg_Printf("[FM] step %u %s done %lums\r\n", (unsigned)s_fm.step_idx,
+                   s_script[s_fm.step_idx].name, (unsigned long)(now_ms - s_fm.step_t0_ms));
+    }
+#endif
     const FieldStepKind_t prev_kind = s_script[s_fm.step_idx].kind;
     s_fm.step_idx++;
     /* 1 批模式：第 1 批暂存放完后直接跳到回库 */
@@ -473,6 +529,7 @@ void FieldMission_Reset(void)
     Arm_BenchSeqAbort();
     Arm_SeqForceClearHolding();
     Arm_BenchSeqTtArcReset();
+    FieldLink_ClearStart();
     s_fm.state                = FM_WAIT;
     s_fm.step_idx             = 0u;
     s_fm.step_entered         = false;
@@ -510,13 +567,22 @@ void FieldMission_Reset(void)
     s_fm.wheels_dead_t0_ms    = 0u;
     memset(s_fm.slot_has_item, 0, sizeof(s_fm.slot_has_item));
     memset(s_fm.rough_ring_has_item, 0, sizeof(s_fm.rough_ring_has_item));
+    memset(s_fm.ring_src_slot, 0, sizeof(s_fm.ring_src_slot));
     memset(s_fm.rough_ring_color, 0, sizeof(s_fm.rough_ring_color));
     memset(s_fm.temp_ring_color, 0, sizeof(s_fm.temp_ring_color));
-    /* 若上次是兜底码，复位回 WAIT 时清回无码；手工注入(fm=code)与真扫保留 */
+    /* 若上次是兜底码，复位回 WAIT 时清回无码；比赛构建下真扫也不跨轮保留（每轮重新抽签） */
+#ifdef COMPETITION_BUILD
+    if (s_fm.task_src != TASK_SRC_MANUAL) {
+        s_fm.task_valid = false;
+        s_fm.task_src   = TASK_SRC_NONE;
+        QR_ClearCode();
+    }
+#else
     if (s_fm.task_src == TASK_SRC_FALLBACK) {
         s_fm.task_valid = false;
         s_fm.task_src   = TASK_SRC_NONE;
     }
+#endif
     FieldNav_SetMapLocked(false); /* 重置回 WAIT：重新开放赛前建图 */
     Dbg_Printf("[FM] reset -> WAIT\r\n");
 }
@@ -524,17 +590,25 @@ void FieldMission_Reset(void)
 bool FieldMission_StartAt(uint8_t side, uint8_t start_step)
 {
     if (start_step >= FIELD_SCRIPT_LEN) { return false; }
+    /* 单轮只允许一次正式启动：正在运行时拒绝重复 Start/二次0x04，防比赛中途重跑 */
+    if (start_step == 0u && s_fm.state == FM_RUNNING) {
+        FieldLink_ClearStart();
+        Dbg_Printf("[FM] ignore duplicate start while running\r\n");
+        return false;
+    }
     FieldNav_Abort();
     FieldNav_ClearOutOfBounds();
     Arm_BenchSeqAbort();
     Arm_SeqForceClearHolding();
     Arm_BenchSeqTtArcReset();
     DisplayStat_Init();
+    FieldLink_ClearStart();
 
     s_fm.side                 = (side == 2u) ? 2u : 1u;
     s_fm.step_idx             = start_step;
     s_fm.step_entered         = false;
     s_fm.step_t0_ms           = BSP_Time_GetMs();
+    s_fm.run_t0_ms            = s_fm.step_t0_ms;
     s_fm.unfold_started       = false;
     s_fm.nav_started          = false;
     s_fm.imu_wait_log_ms      = 0u;
@@ -549,6 +623,12 @@ bool FieldMission_StartAt(uint8_t side, uint8_t start_step)
     s_fm.nav_retry            = 0u;
     s_fm.nav_cmd_sent         = false;
     s_fm.move_sub_stage       = 0u;
+    s_fm.qr_attempt           = 0u;
+    s_fm.qr_nav_started       = false;
+    s_fm.qr_waiting_still     = false;
+    s_fm.qr_wait_t0_ms        = 0u;
+    s_fm.qr_go_raw            = false;
+    s_fm.qr_go_retried        = false;
     s_fm.raw_preswing_ok      = false;
     s_fm.work_cur_ring        = 2u;
     s_fm.work_ring_moving     = false;
@@ -571,8 +651,23 @@ bool FieldMission_StartAt(uint8_t side, uint8_t start_step)
     s_fm.wheels_dead_t0_ms    = 0u;
     memset(s_fm.slot_has_item, 0, sizeof(s_fm.slot_has_item));
     memset(s_fm.rough_ring_has_item, 0, sizeof(s_fm.rough_ring_has_item));
+    memset(s_fm.ring_src_slot, 0, sizeof(s_fm.ring_src_slot));
     memset(s_fm.rough_ring_color, 0, sizeof(s_fm.rough_ring_color));
     memset(s_fm.temp_ring_color, 0, sizeof(s_fm.temp_ring_color));
+    memset(s_fm.item_slot, 0, sizeof(s_fm.item_slot));
+    /* 从step0正式起跑：恢复全部比赛默认开关，防止赛前调试fm=skipqr/batch/stack后忘还原 */
+    if (start_step == 0u) {
+        s_fm.skip_qr       = FIELD_DEFAULT_SKIP_QR;
+        s_fm.batch_count   = FIELD_DEFAULT_BATCH_COUNT;
+        s_fm.items_per_batch = FIELD_DEFAULT_ITEMS_PER_BATCH;
+        s_fm.stack_batch2  = FIELD_DEFAULT_STACK_BATCH2;
+        /* 每轮裁判重新抽签换二维码板：清掉赛前调试扫到的旧真码/旧兜底码，本轮重新读码 */
+        if (s_fm.task_src != TASK_SRC_MANUAL) {
+            s_fm.task_valid = false;
+            s_fm.task_src   = TASK_SRC_NONE;
+            QR_ClearCode();
+        }
+    }
 
     /* 设置对应起跑步骤的名义位姿（方便分段测试直跳任意工位） */
     if (start_step <= 1u) {
@@ -595,11 +690,13 @@ bool FieldMission_StartAt(uint8_t side, uint8_t start_step)
             FieldNav_SetPose((float)FIELD_RAW_X_MM, (float)FIELD_RAW_Y_MM, (float)FIELD_RAW_YAW_DEG);
             if (k == FSTEP_GOTO_ROUGH) {
                 s_fm.slot_has_item[0] = s_fm.slot_has_item[1] = s_fm.slot_has_item[2] = true;
+                s_fm.item_slot[0] = 1u; s_fm.item_slot[1] = 2u; s_fm.item_slot[2] = 3u;
             }
         } else if (k == FSTEP_ROUGH_PLACE || k == FSTEP_ROUGH_RETRIEVE || k == FSTEP_GOTO_TEMP) {
             FieldNav_SetPose((float)FIELD_ROUGH_X_MM, (float)FIELD_ROUGH_Y_MM, (float)FIELD_ROUGH_YAW_DEG);
             if (k == FSTEP_ROUGH_PLACE || k == FSTEP_GOTO_TEMP) {
                 s_fm.slot_has_item[0] = s_fm.slot_has_item[1] = s_fm.slot_has_item[2] = true;
+                s_fm.item_slot[0] = 1u; s_fm.item_slot[1] = 2u; s_fm.item_slot[2] = 3u;
             }
             if (k == FSTEP_ROUGH_RETRIEVE) {
                 s_fm.rough_ring_has_item[1] = s_fm.rough_ring_has_item[2] = s_fm.rough_ring_has_item[3] = true;
@@ -610,9 +707,12 @@ bool FieldMission_StartAt(uint8_t side, uint8_t start_step)
                 s_fm.slot_has_item[0] = s_fm.slot_has_item[1] = s_fm.slot_has_item[2] = true;
             }
         }
-        if (!s_fm.task_valid) {
+#ifndef COMPETITION_BUILD
+        /* 仅非比赛调试直跳（fm=step 跳到臂动作步）才预置占位任务码；WAIT_QR 绝不预置假码 */
+        if (!s_fm.task_valid && k != FSTEP_WAIT_QR) {
             (void)set_task_code_str(FIELD_DEFAULT_TASK_CODE, TASK_SRC_FALLBACK);
         }
+#endif
         if (k == FSTEP_TEMP_PLACE && s_script[start_step].batch == 1u && s_fm.task_valid) {
             for (uint8_t i = 0u; i < 3u; i++) {
                 uint8_t r = s_fm.task.pos[0][i];
@@ -757,35 +857,21 @@ static bool start_move_stage(const FieldScriptStep_t *st, uint32_t now_ms)
     const FieldLeg_t *fb = NULL;
     uint8_t fb_n = 0u;
     if (st->kind == FSTEP_GOTO_RAW_INIT) {
-        const FieldLeg_t *legs = (s_fm.side == 2u) ? s_leg_scan_to_raw_south : s_leg_scan_to_raw;
-        uint8_t n = (s_fm.side == 2u) ? ARR_LEN(s_leg_scan_to_raw_south) : ARR_LEN(s_leg_scan_to_raw);
-        const float exit_x = ((s_fm.side == 2u) ? (float)FIELD_SOUTH_START_X_MM : (float)FIELD_NORTH_START_X_MM) - 96.0f;
-        const float exit_y = (s_fm.side == 2u) ? ((float)FIELD_SOUTH_START_Y_MM + 115.0f)
-                                               : ((float)FIELD_NORTH_START_Y_MM - 98.0f);
+        /* 只开到扫码车位 (SCAN_VIA_X, 1200) 停下（车头-90朝南时左侧扫码头正对东墙二维码板），
+         * 不再途中扫一下就直冲原料区；后续去原料区由 tick_step_wait_qr 拿到真码后再发起。 */
         if (FieldNav_GetUseLidar()) {
-            if (s_fm.move_sub_stage == 0u) {
-                /* nav=1 先经东扫码走廊中段 (2142,1185) 沿途扫二维码；北侧备援匹配第 0 段直行 */
-                if (s_fm.side != 2u) {
-                    select_station_fallback(exit_x, exit_y, (float)FIELD_NORTH_START_YAW_DEG,
-                                            &s_leg_scan_to_raw[0], 1u, &fb, &fb_n);
-                }
-                return FieldNav_StartGoTo(exit_x, (float)FIELD_SCAN_VIA_Y_MM,
-                                          -90.0f, fb, fb_n, now_ms);
-            }
-            if (s_fm.side != 2u) {
-                select_station_fallback(exit_x, (float)FIELD_SCAN_VIA_Y_MM, -90.0f,
-                                        &s_leg_scan_to_raw[1],
-                                        (uint8_t)(ARR_LEN(s_leg_scan_to_raw) - 1u), &fb, &fb_n);
-            }
-            return FieldNav_StartGoTo((float)FIELD_RAW_X_MM, (float)FIELD_RAW_Y_MM,
-                                      (float)FIELD_RAW_YAW_DEG, fb, fb_n, now_ms);
+            const float exit_x = (s_fm.side == 2u) ? (float)(FIELD_SOUTH_START_X_MM - 96)
+                                                  : (float)(FIELD_NORTH_START_X_MM - 96);
+            const float exit_y = (s_fm.side == 2u) ? (float)(FIELD_SOUTH_START_Y_MM + 144)
+                                                  : (float)(FIELD_NORTH_START_Y_MM - 144);
+            select_station_fallback(exit_x, exit_y, (float)FIELD_NORTH_START_YAW_DEG,
+                                    &s_leg_scan_to_raw[0], 1u, &fb, &fb_n);
+            return FieldNav_StartGoTo((float)FIELD_SCAN_VIA_X_MM, (float)FIELD_SCAN_VIA_Y_MM,
+                                      (float)FIELD_NORTH_START_YAW_DEG, fb, fb_n, now_ms);
         }
-        s_fm.move_sub_stage = 1u;
-        select_station_fallback(exit_x, exit_y,
-                                (s_fm.side == 2u) ? (float)FIELD_SOUTH_START_YAW_DEG : (float)FIELD_NORTH_START_YAW_DEG,
-                                legs, n, &fb, &fb_n);
-        return FieldNav_StartGoTo((float)FIELD_RAW_X_MM, (float)FIELD_RAW_Y_MM,
-                                  (float)FIELD_RAW_YAW_DEG, fb, fb_n, now_ms);
+        /* 关闭雷达导航时交给 FieldNav 的 L 形正交备援（内部避开黄岛与白作业区），不手搓斜穿车道的直行腿 */
+        return FieldNav_StartGoTo((float)FIELD_SCAN_VIA_X_MM, (float)FIELD_SCAN_VIA_Y_MM,
+                                  (float)FIELD_NORTH_START_YAW_DEG, NULL, 0u, now_ms);
     }
     if (st->kind == FSTEP_GOTO_ROUGH) {
         (void)Arm_FieldTakeTtAlignOk();
@@ -875,13 +961,6 @@ static void tick_step_move(const FieldScriptStep_t *st, uint32_t now_ms)
 
     FieldNavState_t ns = FieldNav_State();
     if (ns == FNAV_DONE) {
-        if (st->kind == FSTEP_GOTO_RAW_INIT && s_fm.move_sub_stage == 0u) {
-            s_fm.move_sub_stage = 1u;
-            s_fm.nav_retry      = 0u;
-            s_fm.nav_cmd_sent   = false;
-            s_fm.step_t0_ms     = now_ms;
-            return;
-        }
         /* 回库两段——先到走廊预归位点，再按实际车头走一段固定进区位移进启停区 */
         if (st->kind == FSTEP_RETURN_HOME && s_fm.move_sub_stage == 0u) {
             s_fm.move_sub_stage = 1u;
@@ -897,31 +976,39 @@ static void tick_step_move(const FieldScriptStep_t *st, uint32_t now_ms)
         return;
     }
     if (ns == FNAV_FAILED) {
-        /* 第 1 次仅重发当前中断段（不重投整段固定表）；第 2 次降级 L 形正交兜底/起点固定路线；再失败则告警推进 */
+        /* 第 1 次重发当前中断段；第 2 次非比赛构建可切固定腿备援（比赛构建禁止盲走无避障固定路线，直接跳过该站保规则）。 */
         if (s_fm.nav_retry == 0u) {
             s_fm.nav_retry  = 1u;
             s_fm.step_t0_ms = now_ms;
             Dbg_Printf("[FM] retry nav %s\r\n", st->name);
             if (!FieldNav_RetryCurrent(now_ms)) {
                 s_fm.nav_retry = 2u;
+#ifndef COMPETITION_BUILD
                 if (!FieldNav_FallbackToFixed(now_ms)) {
+#endif
                     s_fm.station_ok       = false;
                     s_fm.work_cur_ring    = 2u;
                     s_fm.work_ring_moving = false;
                     fm_advance(now_ms);
+#ifndef COMPETITION_BUILD
                 }
+#endif
             }
             return;
         }
         if (s_fm.nav_retry == 1u) {
             s_fm.nav_retry = 2u;
+#ifndef COMPETITION_BUILD
             Dbg_Printf("[FM] nav -> fixed %s\r\n", st->name);
             if (!FieldNav_FallbackToFixed(now_ms)) {
+#endif
                 s_fm.station_ok       = false;
                 s_fm.work_cur_ring    = 2u;
                 s_fm.work_ring_moving = false;
                 fm_advance(now_ms);
+#ifndef COMPETITION_BUILD
             }
+#endif
             return;
         }
         Dbg_Printf("[FM] warn nav skip %s\r\n", st->name);
@@ -935,15 +1022,89 @@ static void tick_step_move(const FieldScriptStep_t *st, uint32_t now_ms)
 
 static void tick_step_wait_qr(uint32_t now_ms)
 {
+    static const float qr_stop_y[FIELD_QR_MAX_ATTEMPTS] = { 1200.0f, 1100.0f, 1300.0f };
     if (!s_fm.step_entered) {
-        s_fm.step_entered = true;
-        s_fm.step_t0_ms   = now_ms;
+        s_fm.step_entered      = true;
+        s_fm.step_t0_ms        = now_ms;
+        s_fm.qr_attempt        = 0u;
+        s_fm.qr_nav_started    = false;
+        s_fm.qr_waiting_still  = true;  /* step1 已停在第1个扫码位 (SCAN_VIA_X, 1200) */
+        s_fm.qr_wait_t0_ms     = now_ms;
+        s_fm.qr_go_raw         = false;
+        s_fm.qr_go_retried     = false;
+        s_fm.nav_retry         = 0u;
     }
-    if (s_fm.task_valid) { fm_advance(now_ms); return; }
-    if (s_fm.skip_qr || (uint32_t)(now_ms - s_fm.step_t0_ms) >= FIELD_QR_WAIT_TIMEOUT_MS) {
-        Dbg_Printf("[FM] QR fallback -> default code\r\n");
-        (void)set_task_code_str(FIELD_DEFAULT_TASK_CODE, TASK_SRC_FALLBACK);
-        fm_advance(now_ms);
+    /* 真码或调试手工注入：一旦拿到任务码，导航去原料区，到位后才允许开抓 */
+    if (s_fm.task_valid || s_fm.skip_qr) {
+        if (s_fm.skip_qr && !s_fm.task_valid) {
+            (void)set_task_code_str(FIELD_DEFAULT_TASK_CODE, TASK_SRC_FALLBACK);
+        }
+        if (!s_fm.qr_go_raw) {
+            if (FieldNav_StartGoTo((float)FIELD_RAW_X_MM, (float)FIELD_RAW_Y_MM,
+                                   (float)FIELD_RAW_YAW_DEG, NULL, 0u, now_ms)) {
+                s_fm.qr_go_raw = true;
+                s_fm.qr_go_retried = false;
+            } else if ((uint32_t)(now_ms - s_fm.step_t0_ms) > 4000u) {
+                s_fm.station_ok = false;
+                fm_advance(now_ms);
+            }
+            return;
+        }
+        FieldNavState_t ns = FieldNav_State();
+        if (ns == FNAV_DONE) {
+            s_fm.station_ok = true;
+            fm_advance(now_ms);
+            return;
+        }
+        if (ns == FNAV_FAILED) {
+            if (!s_fm.qr_go_retried) {
+                s_fm.qr_go_retried = true;
+                FieldNav_RetryCurrent(now_ms);
+                return;
+            }
+            s_fm.station_ok = false;
+            Dbg_Printf("[FM] QR->RAW nav failed\r\n");
+            fm_advance(now_ms);
+        }
+        return;
+    }
+
+    /* 尚未拿到有效二维码：在东扫码走廊 3 个候选车位依次短停扫码（每车位静止≤3s，远低于15s红线）。
+       绝不用固定默认码冒充真码继续搬——3个车位都没读到就进 FM_FAULT 显式停住报错。 */
+    if (s_fm.qr_waiting_still) {
+        if ((uint32_t)(now_ms - s_fm.qr_wait_t0_ms) < (uint32_t)FIELD_QR_RETRY_STOP_SEC * 1000u) {
+            return;
+        }
+        s_fm.qr_attempt++;
+        s_fm.qr_waiting_still = false;
+        s_fm.qr_nav_started   = false;
+    }
+    if (s_fm.qr_attempt >= FIELD_QR_MAX_ATTEMPTS) {
+        Dbg_Printf("[FM] QR FAIL after %u stops -> FAULT (no default code)\r\n",
+                   (unsigned)FIELD_QR_MAX_ATTEMPTS);
+        s_fm.state = FM_FAULT;
+        return;
+    }
+    if (!s_fm.qr_nav_started) {
+        const float ty = qr_stop_y[s_fm.qr_attempt];
+        if (FieldNav_StartGoTo((float)FIELD_SCAN_VIA_X_MM, ty,
+                               (float)FIELD_NORTH_START_YAW_DEG, NULL, 0u, now_ms)) {
+            s_fm.qr_nav_started = true;
+            s_fm.qr_wait_t0_ms  = now_ms;
+        } else if ((uint32_t)(now_ms - s_fm.qr_wait_t0_ms) > 4000u) {
+            s_fm.qr_attempt++;      /* 下不了发就换下一个候选点 */
+            s_fm.qr_wait_t0_ms = now_ms;
+        }
+        return;
+    }
+    const FieldNavState_t ns = FieldNav_State();
+    if (ns == FNAV_DONE || ns == FNAV_FAILED || ns == FNAV_IDLE) {
+        if (ns != FNAV_DONE) { FieldNav_Abort(); }
+        s_fm.qr_waiting_still = true;
+        s_fm.qr_nav_started   = false;
+        s_fm.qr_wait_t0_ms    = now_ms;
+        Dbg_Printf("[FM] QR stop %u/%u at y=%ld\r\n", (unsigned)(s_fm.qr_attempt + 1u),
+                   (unsigned)FIELD_QR_MAX_ATTEMPTS, (long)lroundf(qr_stop_y[s_fm.qr_attempt]));
     }
 }
 
@@ -964,7 +1125,6 @@ static void tick_step_raw_grab(uint8_t batch, uint32_t now_ms)
         s_fm.item_recover_started = false;
         s_fm.raw_preswing_ok      = false;
         s_fm.preswing_tx_ms       = 0u;
-        memset(s_fm.slot_has_item, 0, sizeof(s_fm.slot_has_item));
         inject_tt_calibration();
     }
 
@@ -1020,7 +1180,13 @@ static void tick_step_raw_grab(uint8_t batch, uint32_t now_ms)
             return;
         }
         uint8_t color = s_fm.task.color[batch][s_fm.item_idx];
-        uint8_t slot  = (uint8_t)(s_fm.item_idx + 1u);
+        uint8_t slot  = pick_free_slot(s_fm.item_idx);
+        if (slot == 0u) {
+            Dbg_Printf("[FM] raw grab: no free slot, skip\r\n");
+            fm_next_item();
+            return;
+        }
+        if (s_fm.item_idx < 3u) { s_fm.item_slot[s_fm.item_idx] = slot; }
         Arm_BenchSeqSetTtColor(color);
         if (!Arm_BenchSeqSetTtSlot(slot) || !Arm_BenchSeqStartTurntable()) {
             poke_dm_feedback_if_stale(now_ms);
@@ -1038,20 +1204,36 @@ static void tick_step_raw_grab(uint8_t batch, uint32_t now_ms)
 
     uint8_t ok = 0u, holding = 0u, placed = 0u;
     if (Arm_BenchSeqTtPoll(&ok, &holding, &placed)) {
-        if (ok != 0u) {
+        const uint8_t cur_slot = (s_fm.item_idx < 3u && s_fm.item_slot[s_fm.item_idx] >= 1u &&
+                                  s_fm.item_slot[s_fm.item_idx] <= 3u)
+                                 ? s_fm.item_slot[s_fm.item_idx] : (uint8_t)(s_fm.item_idx + 1u);
+        if (ok != 0u || placed != 0u) {
+            /* 物料已入槽松爪（placed=1）即满足“放到车上才能抓下一个”，即使随后升臂清尾超时也算入槽 */
             s_fm.item_active = false;
             s_fm.item_t0_ms  = now_ms;
-            if (s_fm.item_idx < 3u) { s_fm.slot_has_item[s_fm.item_idx] = true; }
-            DisplayStat_OnGraspOk();
+            if (cur_slot >= 1u && cur_slot <= 3u) { s_fm.slot_has_item[cur_slot - 1u] = true; }
+            if (ok != 0u || holding == 0u) { DisplayStat_OnGraspOk(); }
             fm_next_item();
             return;
         }
+        /* 若 TT 结束时爪子仍持料，后续回收回槽成功后由 tick_item_recover 补记槽台账 */
         begin_item_skip_or_recover((uint8_t)(s_fm.item_idx + 1u), "TT_FAIL", now_ms);
         return;
     }
 
+    /* 运行期已入槽松爪但随后 CLEAR 超时等非忙态若未先被 TtPoll 消费，这里也兜底按 placed 入账 */
     if (!Arm_BenchSeqIsPostRelease() &&
         (uint32_t)(now_ms - s_fm.item_t0_ms) > FIELD_ARM_ITEM_TIMEOUT_MS) {
+        uint8_t poll_ok = 0u, poll_h = 0u, poll_placed = 0u;
+        if (Arm_BenchSeqTtPoll(&poll_ok, &poll_h, &poll_placed) && poll_placed) {
+            const uint8_t cs = (s_fm.item_idx < 3u && s_fm.item_slot[s_fm.item_idx] >= 1u)
+                                   ? s_fm.item_slot[s_fm.item_idx] : (uint8_t)(s_fm.item_idx + 1u);
+            s_fm.slot_has_item[cs - 1u] = true;
+            DisplayStat_OnGraspOk();
+            s_fm.item_active = false;
+            fm_next_item();
+            return;
+        }
         Arm_BenchSeqAbort();
         begin_item_skip_or_recover((uint8_t)(s_fm.item_idx + 1u), "TT_TMO", now_ms);
     }
@@ -1186,6 +1368,7 @@ static void tick_step_work_arm(const FieldScriptStep_t *st, uint32_t now_ms)
         if (st->kind == FSTEP_ROUGH_PLACE) {
             memset(s_fm.rough_ring_has_item, 0, sizeof(s_fm.rough_ring_has_item));
             memset(s_fm.rough_ring_color, 0, sizeof(s_fm.rough_ring_color));
+            memset(s_fm.ring_src_slot, 0, sizeof(s_fm.ring_src_slot));
         }
         inject_tt_calibration(); /* 保证直跳 fm=step 5/6/8 时同样生效新槽零点与夹爪标定 */
         (void)Arm_BenchSeqSetChassisGain(FIELD_RING_GLAT_MM_PX, FIELD_RING_GFWD_MM_PX);
@@ -1249,9 +1432,16 @@ static void tick_step_work_arm(const FieldScriptStep_t *st, uint32_t now_ms)
             fm_advance(now_ms);
             return;
         }
-        uint8_t slot  = (uint8_t)(s_fm.item_idx + 1u);
+        /* 车槽号按实际存放位置（raw grab 记入 item_slot），位置号/顺序仍严格按 item_idx 取任务码 */
         uint8_t color = s_fm.task.color[batch][s_fm.item_idx];
         uint8_t ring  = s_fm.task.pos[batch][s_fm.item_idx];
+        uint8_t slot  = (s_fm.item_idx < 3u && s_fm.item_slot[s_fm.item_idx] >= 1u &&
+                         s_fm.item_slot[s_fm.item_idx] <= 3u)
+                            ? s_fm.item_slot[s_fm.item_idx] : (uint8_t)(s_fm.item_idx + 1u);
+        if (st->kind == FSTEP_ROUGH_RETRIEVE && ring >= 1u && ring <= 3u &&
+            s_fm.ring_src_slot[ring] >= 1u && s_fm.ring_src_slot[ring] <= 3u) {
+            slot = s_fm.ring_src_slot[ring]; /* 取回放回原车槽，避免与已占槽冲突 */
+        }
         uint8_t layer = 1u;
         if (st->kind == FSTEP_TEMP_PLACE && batch == 1u && s_fm.stack_batch2 != 0u) {
             layer = 2u;
@@ -1444,9 +1634,19 @@ static void tick_step_work_arm(const FieldScriptStep_t *st, uint32_t now_ms)
         }
     }
 
-    if (!Arm_SeqItemBusy()) {
-        if (Arm_SeqItemSucceeded()) {
+    /* 松爪事件优先于序列DONE：物料一旦在环上松开爪子（物理已放置），即使随后CLEAR升臂超时，
+       也不能当没放、更不能回槽回收。注意必须在调 Arm_BenchSeqAbort 之前读取锁存。 */
+    const uint8_t place_released = Arm_SeqTakePlaceReleased() ? 1u : 0u;
+    if (place_released) {
+        Arm_SeqForceClearHolding();
+    }
+
+    if (!Arm_SeqItemBusy() || place_released) {
+        if (Arm_SeqItemSucceeded() || place_released) {
             const uint8_t cur_slot  = (uint8_t)(s_fm.item_idx + 1u);
+            const uint8_t actual_src_slot = (s_fm.item_idx < 3u && s_fm.item_slot[s_fm.item_idx] >= 1u &&
+                                             s_fm.item_slot[s_fm.item_idx] <= 3u)
+                                                ? s_fm.item_slot[s_fm.item_idx] : cur_slot;
             const uint8_t cur_color = (s_fm.item_idx < 3u) ? s_fm.task.color[batch][s_fm.item_idx] : 0u;
             uint8_t cur_ring        = (s_fm.item_idx < 3u) ? s_fm.task.pos[batch][s_fm.item_idx] : 0u;
             if (st->kind == FSTEP_TEMP_PLACE && batch == 1u && s_fm.stack_batch2 != 0u &&
@@ -1457,21 +1657,35 @@ static void tick_step_work_arm(const FieldScriptStep_t *st, uint32_t now_ms)
             s_fm.item_t0_ms  = now_ms;
             s_fm.item_prev_ok = true;
             if (st->kind == FSTEP_ROUGH_PLACE) {
-                if (cur_slot >= 1u && cur_slot <= 3u) { s_fm.slot_has_item[cur_slot - 1u] = false; }
+                if (actual_src_slot >= 1u && actual_src_slot <= 3u) {
+                    s_fm.slot_has_item[actual_src_slot - 1u] = false;
+                }
                 if (cur_ring >= 1u && cur_ring <= 3u) {
                     s_fm.rough_ring_has_item[cur_ring] = true;
+                    s_fm.ring_src_slot[cur_ring] = actual_src_slot;
                     if (cur_color >= 1u && cur_color <= 6u) { s_fm.rough_ring_color[cur_ring] = cur_color; }
                 }
                 DisplayStat_OnPlaceOk();
             } else if (st->kind == FSTEP_TEMP_PLACE) {
-                if (cur_slot >= 1u && cur_slot <= 3u) { s_fm.slot_has_item[cur_slot - 1u] = false; }
+                if (actual_src_slot >= 1u && actual_src_slot <= 3u) {
+                    s_fm.slot_has_item[actual_src_slot - 1u] = false;
+                }
                 if (batch == 0u && cur_ring >= 1u && cur_ring <= 3u && cur_color >= 1u && cur_color <= 6u) {
                     s_fm.temp_ring_color[cur_ring] = cur_color;
                 }
                 DisplayStat_OnPlaceOk();
             } else if (st->kind == FSTEP_ROUGH_RETRIEVE) {
-                if (cur_ring >= 1u && cur_ring <= 3u) { s_fm.rough_ring_has_item[cur_ring] = false; }
-                if (cur_slot >= 1u && cur_slot <= 3u) { s_fm.slot_has_item[cur_slot - 1u] = true; }
+                /* 只有完整入槽（非“放置松爪”误触发）才更新取回台账；取回链不经过 PLACE 相位故 place_released 不会误触发 */
+                if (Arm_SeqItemSucceeded()) {
+                    if (cur_ring >= 1u && cur_ring <= 3u) { s_fm.rough_ring_has_item[cur_ring] = false; }
+                    if (actual_src_slot >= 1u && actual_src_slot <= 3u) {
+                        s_fm.slot_has_item[actual_src_slot - 1u] = true;
+                    }
+                }
+            }
+            if (place_released && !Arm_SeqItemSucceeded()) {
+                /* 松爪后清尾超时导致相位机停在非DONE（如IDLE），强制清干净状态供下一件启动 */
+                Arm_BenchSeqAbort();
             }
             fm_next_item();
             return;
@@ -1526,6 +1740,26 @@ void FieldMission_Tick(uint32_t now_ms)
 
     if (s_fm.state != FM_RUNNING) { return; }
     poke_dm_feedback_if_stale(now_ms);
+
+    /* 3分钟运行时间预算：超过预算仍未回库时，优先保“回库2分+正确计数核对”，直接跳转回库流程 */
+    if (s_fm.step_idx < (FIELD_SCRIPT_LEN - 1u) &&
+        (uint32_t)(now_ms - s_fm.run_t0_ms) >= FIELD_RETURN_HOME_BUDGET_MS) {
+        Dbg_Printf("[FM] time budget -> RETURN_HOME (elapsed %lums)\r\n",
+                   (unsigned long)(now_ms - s_fm.run_t0_ms));
+        Arm_BenchSeqAbort();
+        if (Arm_BenchSeqIsHolding()) { (void)Arm_FieldEmergencyReleaseGrip(); Arm_SeqForceClearHolding(); }
+        s_fm.item_active     = false;
+        s_fm.item_recovering = false;
+        s_fm.station_ok      = true;
+        s_fm.work_cur_ring   = 2u;
+        s_fm.work_ring_moving = false;
+        s_fm.work_par_shifting = false;
+        s_fm.work_aligned    = false;
+        s_fm.step_idx        = FIELD_SCRIPT_LEN - 1u;
+        s_fm.step_entered    = false;
+        s_fm.step_t0_ms      = now_ms;
+        return;
+    }
 
     /* 断电/线路异常自保护：发车后若四轮均无反馈持续 >=8s，自动复位回 WAIT */
     if (s_fm.nav_started || s_fm.step_idx >= 1u) {

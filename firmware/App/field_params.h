@@ -31,8 +31,10 @@
 #define FIELD_SOUTH_START_Y_MM          163
 #define FIELD_SOUTH_START_YAW_DEG       (-90) /* 南北启停区车头朝向相同（同 -90°），南路线以 TURN180 进场 */
 
-#define FIELD_SCAN_VIA_X_MM             1763
-#define FIELD_SCAN_VIA_Y_MM             1185  /* 扫码过渡点 y 坐标（对齐 y=1200 十字车道中心） */
+#define FIELD_SCAN_VIA_X_MM             2180
+#define FIELD_SCAN_VIA_Y_MM             1200  /* 扫码车位：东走廊灰道内，左侧扫码头正对 x≈2400 二维码板（板随机 y≈1100..1300） */
+#define FIELD_QR_RETRY_STOP_SEC         3u    /* 单个扫码候选点最长静止时长（远低于15s红线） */
+#define FIELD_QR_MAX_ATTEMPTS           3u    /* 依次在 y=1200/1100/1300 三个候选车位短停扫码，仍失败则显式报错停住，绝不用假码冒充 */
 
 #define FIELD_RAW_X_MM                  1200    /* 对齐场地南北中轴与转盘中轴线 */
 #define FIELD_RAW_Y_MM                  2013
@@ -45,21 +47,21 @@
 #define FIELD_ROUGH_ALIGN_Y_MM          262
 
 #define FIELD_TEMP_X_MM                 352     /* 贴西墙台面在 x 0~150，到站接近位取保守值 352 */
-#define FIELD_TEMP_Y_MM                 1085    /* 暂存区到站接近位 y 坐标（对齐 2 号环位） */
+#define FIELD_TEMP_Y_MM                 1200    /* 暂存区 2 号环位在场地中线 y=1200（官方图1实测 1050/1200/1350） */
 #define FIELD_TEMP_YAW_DEG              90
 #define FIELD_TEMP_ALIGN_X_MM           262     /* 对准 2 号环后的车心坐标（台面环心 75 + 臂伸 187 = 262） */
-#define FIELD_TEMP_ALIGN_Y_MM           1085    /* 暂存区 2 号环 y 基准 */
+#define FIELD_TEMP_ALIGN_Y_MM           1200    /* 暂存区 2 号环 y 基准（原写 1085 会重锚拉偏里程计 115mm） */
 
 #define FIELD_NORTH_HOME_PRE_X_MM       2063
-#define FIELD_NORTH_HOME_PRE_Y_MM       2238
-#define FIELD_NORTH_HOME_X_MM           2272    /* 北侧启停区归位终点 x 坐标 */
-#define FIELD_NORTH_HOME_Y_MM           2238
+#define FIELD_NORTH_HOME_PRE_Y_MM       2250
+#define FIELD_NORTH_HOME_X_MM           2250    /* 北侧启停区(2100..2400)几何中心：保证300宽车体完整落入蓝框且不越2400场界 */
+#define FIELD_NORTH_HOME_Y_MM           2250
 #define FIELD_NORTH_HOME_YAW_DEG        0
 
 #define FIELD_SOUTH_HOME_PRE_X_MM       2063
-#define FIELD_SOUTH_HOME_PRE_Y_MM       163
-#define FIELD_SOUTH_HOME_X_MM           2272    /* 南侧启停区归位终点 x 坐标 */
-#define FIELD_SOUTH_HOME_Y_MM           163
+#define FIELD_SOUTH_HOME_PRE_Y_MM       150
+#define FIELD_SOUTH_HOME_X_MM           2250    /* 南侧启停区(2100..2400)×(0..300)几何中心 */
+#define FIELD_SOUTH_HOME_Y_MM           150
 #define FIELD_SOUTH_HOME_YAW_DEG        0
 
 /* ==================== 3. 底盘运动参数 ==================== */
@@ -130,11 +132,13 @@
 
 /* ==================== 5. 紧凑比赛超时（保 3 分钟完赛 + 防 15 秒静止红线） ==================== */
 #define FIELD_BOOT_PREP_TIMEOUT_MS      4000u   /* 上电 IMU 准备最久等待 */
-#define FIELD_UNFOLD_TIMEOUT_MS         30000u  /* step0 全程超时（含出区斜切、补扫与展臂） */
-#define FIELD_QR_WAIT_TIMEOUT_MS        600u    /* 到原料区后若沿途仍未扫到码的短补等 */
-#define FIELD_LEG_TIMEOUT_MS            18000u  /* 单段底盘行进上限（正常 4~10s） */
-#define FIELD_ARM_ITEM_TIMEOUT_MS       60000u  /* 单件抓/放/取回超时上限（已释放回槽尾段另豁免） */
-#define FIELD_RECOVER_TIMEOUT_MS        15000u  /* 持料中止后送回车槽回收上限（超时清持料标并跳件） */
+#define FIELD_UNFOLD_TIMEOUT_MS         20000u  /* step0 全程超时（含出区斜切、补扫与展臂） */
+#define FIELD_QR_WAIT_TIMEOUT_MS        600u    /* 保留给外部配置兼容；任务流程改用 FIELD_QR_RETRY_STOP_SEC 多车位停扫 */
+#define FIELD_LEG_TIMEOUT_MS            12000u  /* 单段底盘行进上限（正常 3~8s，压进15s红线内） */
+#define FIELD_ARM_ITEM_TIMEOUT_MS       25000u  /* 单件抓/放/取回兜底上限（内部相位超时已全部≤9.8s且自动收口） */
+#define FIELD_RECOVER_TIMEOUT_MS        12000u  /* 持料中止后送回车槽回收上限（超时必须先松爪释放再跳件，禁止带料跨区） */
+#define FIELD_RUN_TIME_BUDGET_MS        180000u /* 单轮运行时间3分钟 */
+#define FIELD_RETURN_HOME_BUDGET_MS     145000u /* 发车超过此时间未完成则直接回启停区保回库分与计数核对 */
 #define FIELD_WHEELS_DEAD_RESET_MS      8000u   /* 发车后四轮全部持续失联 >=8s（断电）自动复位回 WAIT */
 #define FIELD_VISION_ALIGN_SOFT_MS      6000u   /* 视觉微调软上限（正常 1~2.5s；到时按当前最准位直接抓/放保基础分） */
 #define FIELD_TT_ALIGN_SOFT_MM          180.0f  /* 转盘对弧单轴软行程上限（防震荡耗光时间，到限直进抓料） */
